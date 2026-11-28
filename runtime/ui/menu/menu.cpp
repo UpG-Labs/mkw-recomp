@@ -516,8 +516,11 @@ static void perf_picture(const MenuTarget *t, const ImVec4 &c) {
     int dflt = 0;
     int up = vk_tmp_upscale_sizes(&uw, &uh, &uow, &uoh, &preset, &dflt);
     int n = up ? N : N - 1;
-    // DLSS with its model: "DLSS M" as set, "DLSS K (default)" for NVIDIA's default (the model its SDK names for the mode)
-    if (up == 1 && preset) snprintf(engine, sizeof engine, dflt ? "DLSS %c (%s)" : "DLSS %c", preset, menu_text(UI_MENU_OV_DEFAULT));
+    // DLSS with the model the game asks for: "DLSS M (requested)" as set, "DLSS K (default)" for NVIDIA's default (the
+    // model its SDK names for the mode). Either is the request: a driver override (NVIDIA app, Profile Inspector)
+    // swaps the model unseen, and NGX has no query for the one in use; NVIDIA's DLSS indicator shows that one.
+    if (up == 1 && preset)
+        snprintf(engine, sizeof engine, "DLSS %c (%s)", preset, menu_text(dflt ? UI_MENU_OV_DEFAULT : UI_MENU_OV_REQUESTED));
     else snprintf(engine, sizeof engine, "%s", up == 1 ? "DLSS" : "FSR 3.1");
     if (up) snprintf(v[5], sizeof v[5], menu_text(UI_MENU_OV_FMT_UPSCALE), engine, uw, uh, uow, uoh);
     snprintf(v[0], sizeof v[0], menu_text(UI_MENU_OV_FMT_SIZE), t->width, t->height);

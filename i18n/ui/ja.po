@@ -2138,6 +2138,10 @@ msgctxt "UI_MENU_OV_DEFAULT"
 msgid "default"
 msgstr ""
 
+msgctxt "UI_MENU_OV_REQUESTED"
+msgid "requested"
+msgstr ""
+
 msgctxt "UI_LAUNCH_SUBTITLE"
 msgid "Static recompilation for PC"
 msgstr "PC向け静的リコンパイル"
