@@ -477,7 +477,9 @@ extern "C" int vk_tmp_fsr3_uses_builtin(void) {
         if ((props & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) return 0;
     }
-    return 1;
+    // An explicit diagnostic DLL must be exercised even on UMA.
+    const char *override = cfg_get("MKW_FFX_LIBRARY");
+    return !override || !*override;
 #else
     return 1;
 #endif
