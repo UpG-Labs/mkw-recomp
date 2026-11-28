@@ -1,5 +1,5 @@
-// Temporal upscaling (vk_temporal.c): NVIDIA DLSS Super Resolution and AMD FSR 3.1 in the place of MKW's own upscale
-// pass, with jitter, camera motion vectors and the game's depth. MKW_TEMPORAL=off|dlss|fsr3 (live),
+// Temporal upscaling (vk_temporal.c): NVIDIA DLSS Super Resolution and AMD FSR 3.1 / 4 in the place of MKW's own upscale
+// pass, with jitter, camera motion vectors and the game's depth. MKW_TEMPORAL=off|dlss|fsr3|fsr4 (live),
 // MKW_TEMPORAL_QUALITY=native|quality|balanced|performance|ultra (the 3D resolution: applies at the next start).
 #pragma once
 #include <stdint.h>
@@ -8,7 +8,7 @@
 #include "vk.h"
 #include "vk_exec.h"
 
-enum { VK_TMP_OFF, VK_TMP_DLSS, VK_TMP_FSR3 };
+enum { VK_TMP_OFF, VK_TMP_DLSS, VK_TMP_FSR3, VK_TMP_FSR4 };
 
 int vk_tmp_engine(void);   // the engine the setting asks for now (VK_TMP_*)
 // The share of the screen's lines the 3D scene renders at for MKW_TEMPORAL_QUALITY, in thousandths; 1000 for native,
@@ -86,17 +86,26 @@ int vk_tmp_ngx_fg_max(void);
 int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const VkTmpPic *bb, const VkTmpPic *hl, const VkTmpPic *out);
 
 // FFX (vk_tmp_ffx.cpp)
-int vk_tmp_ffx_load(void);
+int vk_tmp_ffx_load(void);   // standard frame-generation provider
+int vk_tmp_ffx_available(int engine);   // upscaler for the requested FSR major version
 typedef struct {
     VkImage image;
     VkFormat format;
     uint32_t w, h;
 } VkTmpRes;
-// One FSR 3.1 upscale into out; 0 on failure (logged once).
-extern unsigned vk_tmp_ffx_view;   // the split-screen view of the next vk_tmp_ffx_upscale (0 full screen)
-int vk_tmp_ffx_upscale(VkCommandBuffer cb, const VkTmpRes *color, const VkTmpRes *depth, const VkTmpRes *mv,
+extern unsigned vk_tmp_ffx_view;   // split-screen view of this upscale, or zero for full screen
+extern uint64_t vk_tmp_ffx_frame;  // game frame of this upscale, or zero for a probe
+// One FSR upscale into out. Zero on failure.
+int vk_tmp_ffx_upscale(int engine, VkCommandBuffer cb, const VkTmpRes *color, const VkTmpRes *depth, const VkTmpRes *mv,
                        const VkTmpRes *out, float jx, float jy, int reset, float frame_ms, float znear, float zfar,
                        float fov_y, int hdr, float sharpness);
 void vk_tmp_ffx_shutdown(void);
+int vk_tmp_fsr3_builtin_available(void);
+int vk_tmp_fsr3_builtin_upscale(VkCommandBuffer cb, const VkTmpRes *color, const VkTmpRes *depth, const VkTmpRes *mv,
+                                const VkTmpRes *out, float jx, float jy, int reset, float frame_ms, float znear,
+                                float zfar, float fov_y, int hdr, float sharpness);
+void vk_tmp_fsr3_builtin_shutdown(void);
+// Replay fence for this temporal dispatch, or zero for a synchronous probe.
+uint64_t vk_tmp_record_fence(void);
 // fn(arg) once the GPU is done with the submission being recorded (at once outside a recording)
 void vk_tmp_defer(void (*fn)(void *), void *arg);

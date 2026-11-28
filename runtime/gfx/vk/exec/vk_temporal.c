@@ -1,5 +1,4 @@
-// Temporal upscaling: NVIDIA DLSS Super Resolution (MKW_TEMPORAL=dlss) and AMD FSR 3.1 (=fsr3) in the place of the
-// game's own upscale pass.
+// Temporal upscaling: NVIDIA DLSS Super Resolution and AMD FSR 3.1 / 4 replace the game's upscale pass.
 //
 // Where it runs (measured with MKW_DUMP in races, 15/11/2026). MKW renders its 3D scene and its screen (HUD, menus) at
 // two resolutions of its own, from GamePerformanceGraphicsConfigGParam (romfs_res.c): with the 3D lines below the
@@ -72,7 +71,10 @@ int romfs_resolution_scene_permille(void);   // sdk/fs/romfs_res.c
 
 int vk_tmp_engine(void) {
     const char *v = cfg_value("MKW_TEMPORAL");
-    return !strcmp(v, "dlss") ? VK_TMP_DLSS : !strcmp(v, "fsr3") ? VK_TMP_FSR3 : VK_TMP_OFF;
+    if (!strcmp(v, "dlss")) return VK_TMP_DLSS;
+    if (!strcmp(v, "fsr3")) return VK_TMP_FSR3;
+    if (!strcmp(v, "fsr4")) return VK_TMP_FSR4;
+    return VK_TMP_OFF;
 }
 
 // The last upscaled frame's sizes, for the performance overlay: w | h << 16 | ow << 32 | oh << 48, its engine and when.
@@ -295,14 +297,12 @@ static int core_load(void) {
     return 1;
 }
 
-// Before the device (romfs_res.c, when it writes the game's 3D resolution at start): whether the engine MKW_TEMPORAL
-// asks for can come up on this PC. Without one the scene keeps the game's own resolution: scaled down for an engine
-// that is not there, the game's bilinear upscale stretched it with nothing said (PR 462 review: all of Linux, AMD
-// and Intel with dlss, no DLL next to mkw.exe). DLSS: the NGX core and nvngx_dlss.dll next to mkw.exe; FSR 3.1: AMD's
-// DLL loads. A DLSS that still fails on the device is logged by read_cfg.
+// RomFS chooses the game's 3D resolution when the guest mounts it. rt_boot opens the Vulkan window before
+// starting the guest, so use that actual device for FSR. A null renderer or filesystem-only probe has no
+// device and must keep the original scene resolution even when the provider library is installed.
 int vk_tmp_engine_usable(void) {
     int e = vk_tmp_engine();
-    if (e == VK_TMP_FSR3) return vk_tmp_ffx_load();
+    if (e == VK_TMP_FSR3 || e == VK_TMP_FSR4) return vk_ctx() && vk_tmp_ffx_available(e);
     if (e != VK_TMP_DLSS || !core_load()) return 0;
 #ifdef _WIN32
     char path[MAX_PATH];
@@ -340,9 +340,11 @@ int vk_tmp_engine_usable(void) {
 int vk_tmp_menu_state(const char *key) {
     const char *v = cfg_value(key);
     int fg = !strcmp(key, "MKW_FG_ENGINE");
-    if (!strcmp(v, "fsr3")) return vk_tmp_ffx_load() ? 0 : 2;
-    if (strcmp(v, "dlss")) return 0;
+    if (!strcmp(v, "fsr3") && fg) return vk_tmp_ffx_load() ? 0 : 2;
     const VkCtx *c = vk_ctx();
+    if (!fg && !strcmp(v, "fsr4") && c && !c->fsr4_at_start) return 1;
+    if (!fg && (!strcmp(v, "fsr3") || !strcmp(v, "fsr4"))) return vk_tmp_ffx_available(vk_tmp_engine()) ? 0 : 2;
+    if (strcmp(v, "dlss")) return 0;
     if (c && c->props.vendorID != 0x10DE) return 2;   // not an NVIDIA GPU
     if (!N.loaded) return N.wanted_at_start ? 2 : 1;
     if (!N.up) return 2;
@@ -565,7 +567,7 @@ static struct {
     uint32_t jidx;
     float jx, jy;                // this frame's offset in render pixels (x right, y down)
     VkImage jdepth;              // last frame's scene depth: draws into it with the camera take the jitter
-    uint32_t jw, jh;
+    uint32_t jw, jh, output_w;    // last successful evaluation's dimensions, for the jitter phase count
     int draw_jit;                // the draw being recorded takes the jitter (vk_tmp_viewport)
     uint64_t jit_draws;
     // camera history
@@ -573,7 +575,7 @@ static struct {
     int last_vp_ok;
     int reset;                   // the next evaluation starts a new history
     uint64_t use_fence;          // the last replay submission that used the upscaler's images (release_images)
-    uint64_t last_eval_ns;
+    uint64_t last_eval_ns[5];   // full screen and each split-screen camera
     // stats, logged every 600 frames
     uint64_t evals, cams_miss, prev_match, prev_differ, fails, plain;
     uint64_t log_frame;
@@ -613,9 +615,11 @@ static void read_cfg(void) {
     if (v == T.cfg_seen) return;
     T.cfg_seen = v;
     int asked = vk_tmp_engine();
-    T.engine = asked;
-    if (T.engine == VK_TMP_DLSS && !N.dlss) T.engine = VK_TMP_OFF;
-    if (T.engine == VK_TMP_FSR3 && !vk_tmp_ffx_load()) T.engine = VK_TMP_OFF;
+    int active = asked;
+    if (asked == VK_TMP_DLSS && !N.dlss) active = VK_TMP_OFF;
+    if ((asked == VK_TMP_FSR3 || asked == VK_TMP_FSR4) && !vk_tmp_ffx_available(asked)) active = VK_TMP_OFF;
+    if (T.engine != active) T.reset = 1;   // a cached context can hold history from before a live engine change
+    T.engine = active;
     // the camera block from each submission's own copy (vk_usnap_peek): a host copy of every uniform snapshot, off in
     // main, so only once an engine runs (it stays on after)
     if (T.engine != VK_TMP_OFF) vk_usnap_host_wanted = 1;
@@ -636,8 +640,9 @@ static void read_cfg(void) {
     T.cas = !strcmp(cfg_value("MKW_CAS"), "on") ? (float)cfg_int("MKW_CAS_SHARPNESS") / 100.f : -1.f;
     const char *p = cfg_value("MKW_DLSS_PRESET");
     T.preset = p[0] >= 'a' && p[0] <= 'z' && !p[1] ? p[0] - 'a' + 1 : p[0] >= 'A' && p[0] <= 'Z' && !p[1] ? p[0] - 'A' + 1 : 0;
+    static const char *const engine_names[] = {"off", "DLSS", "FSR 3.1", "FSR 4"};
     rt_log("temporal: %s (MKW_TEMPORAL %s, quality %s, 3D at %d/1000 of the screen's lines)%s%s",
-           T.engine == VK_TMP_DLSS ? "DLSS" : T.engine == VK_TMP_FSR3 ? "FSR 3.1" : "off", cfg_value("MKW_TEMPORAL"),
+           engine_names[T.engine], cfg_value("MKW_TEMPORAL"),
            cfg_value("MKW_TEMPORAL_QUALITY"), vk_tmp_scene_permille(), T.kart ? ", kart kept still" : "",
            T.debug ? ", debug view" : "");
 }
@@ -711,13 +716,7 @@ static void trace_hash(const char *what, uint64_t h, const VkExec *ex);
 static unsigned split_views;   // position in the game's sequence of per-view upscales, reset at present
 static int split_target(const Img *in, Img *out);
 unsigned vk_tmp_ffx_view;
-// FSR 3.1 in split screen: the built-in FidelityFX SDK keeps a context per view (vk_tmp_fsr3_sdk.cpp); AMD's
-// Windows DLL path keeps them by size only, which would mix the views' histories, so it stays full-screen only there.
-#ifdef _WIN32
-#define FSR_SPLIT 0
-#else
-#define FSR_SPLIT 1
-#endif
+uint64_t vk_tmp_ffx_frame;
 
 int vk_tmp_draw(VkExec *ex, const GfxShader *vs, const GfxShader *fs) {
     int jit = 0;
@@ -858,7 +857,7 @@ int vk_tmp_dispatch(VkExec *ex, const GfxShader *cs) {
         }
     }
     T.upscale_frame = T.frame, T.up_w = out.w, T.up_h = out.h;
-    int split = (T.engine == VK_TMP_DLSS || (FSR_SPLIT && T.engine == VK_TMP_FSR3)) && split_views < 4 && split_target(&in, &out);
+    int split = (T.engine == VK_TMP_DLSS || T.engine == VK_TMP_FSR3 || T.engine == VK_TMP_FSR4) && split_views < 4 && split_target(&in, &out);
     if (T.done && !split) return plain_scale(ex, &in, &out);   // the blend took it before the dispatch was known
     if (T.engine == VK_TMP_OFF) return plain_scale(ex, &in, &out);
     uint64_t hh = spv_hash(cs);
@@ -951,6 +950,8 @@ static int fs_read(const FgSlot *f, FgSlot *out) {   // the present thread: 1 wi
 // being recorded is done (vk_completion_add at its fence), and new images go to GENERAL in its command buffer.
 static uint64_t tmp_fence;     // the fence of the submission run_upscaler records into
 static VkCommandBuffer tmp_cb;
+
+uint64_t vk_tmp_record_fence(void) { return tmp_fence; }
 
 typedef struct { VkImage img; VmaAllocation mem; VkImageView view; } OwnGone;
 static void own_free(void *arg) {   // completion thread
@@ -1632,9 +1633,10 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, unsigned v
     }
     int hdr = hdr_scene();
     uint64_t now = plat_now_ns();
-    float frame_ms = T.last_eval_ns && now > T.last_eval_ns ? (float)((now - T.last_eval_ns) / 1e6) : 16.7f;
+    uint64_t previous = T.last_eval_ns[view];
+    float frame_ms = previous && now > previous ? (float)((now - previous) / 1e6) : 16.7f;
     if (frame_ms > 100.f) T.reset = 1, frame_ms = 16.7f;
-    T.last_eval_ns = now;
+    T.last_eval_ns[view] = now;
     int ok = 0;
     // the upscaler writes an image of its own, blitted into the game's target (any format, any usage)
     VkFormat of = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -1690,12 +1692,13 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, unsigned v
                            (unsigned)r, w, h, uw, uh, out->w, out->h, F.w, F.h, F.q, via_draw, view);
             }
         }
-    } else if (T.engine == VK_TMP_FSR3) {
+    } else if (T.engine == VK_TMP_FSR3 || T.engine == VK_TMP_FSR4) {
         VkTmpRes rc = {color->image, color->format, w, h}, rz = {Z->img, VK_FORMAT_R32_SFLOAT, w, h},
                  rm = {MV->img, VK_FORMAT_R16G16_SFLOAT, w, h}, ro = {R.outimg.img, of, uw, uh};
         vk_tmp_ffx_view = view;
-        ok = vk_tmp_ffx_upscale(cb, &rc, &rz, &rm, &ro, jx, jy, T.reset, frame_ms, znear, zfar, fov, hdr, T.sharp);
-        if (!ok && T.fails++ < 4) rt_log("temporal: FSR 3.1 upscale failed");
+        vk_tmp_ffx_frame = T.frame;
+        ok = vk_tmp_ffx_upscale(T.engine, cb, &rc, &rz, &rm, &ro, jx, jy, T.reset, frame_ms, znear, zfar, fov, hdr, T.sharp);
+        if (!ok && T.fails++ < 4) rt_log("temporal: %s upscale failed", T.engine == VK_TMP_FSR4 ? "FSR 4" : "FSR 3.1");
     }
     VkImage pic = R.outimg.img;   // what goes to the screen target: the upscaler's picture, or CAS's of it
     if (ok && T.cas >= 0.f && T.debug != 1 && cas_init() && own_image(&R.casimg, uw, uh, of) &&
@@ -1750,7 +1753,7 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, unsigned v
         T.reset = 0;
         T.done = 1;
         T.evals++;
-        T.jw = w, T.jh = h, T.jdepth = T.depth.image;
+        T.jw = w, T.jh = h, T.output_w = uw, T.jdepth = T.depth.image;
     }
     if (ok && !view) {
         // Frame generation needs the full screen, not the motion vectors of one quadrant.
@@ -1821,7 +1824,7 @@ void vk_tmp_present(uint64_t frame) {
     read_cfg();
     if (T.engine != VK_TMP_OFF || T.done) {
         if (!T.done) T.reset = 1;   // a frame without the upscaler (a menu): the next one starts a new history
-        next_jitter(T.jw, F.ow ? F.ow : T.jw);
+        next_jitter(T.jw, T.output_w);
     }
     if (frame >= T.log_frame + 600 && (T.evals || T.engine != VK_TMP_OFF)) {
         rt_log("temporal: %llu evaluations, jittered draws %llu, frames without a camera at the upscale %llu, the game's "

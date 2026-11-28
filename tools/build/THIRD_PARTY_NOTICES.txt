@@ -1,9 +1,8 @@
 Third-party software used by mkw-recomp
 =======================================
 
-The libraries below are not in this package. The settings download each one, from its maker's own release and
-checked by its SHA-256, only when the player picks the option that needs it (tools/prepare/libs.tsv). Each one stays
-under its own license.
+On Windows the settings download the optional libraries from their makers when the player selects them and verify
+their SHA-256 digests (tools/prepare/libs.tsv). The packages also include the native FSR upscalers described below.
 
 NVIDIA DLSS
   This product uses NVIDIA DLSS (Deep Learning Super Sampling): DLSS Super Resolution (nvngx_dlss) and DLSS Frame
@@ -12,10 +11,20 @@ NVIDIA DLSS
   https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt
   This project is not sponsored or endorsed by NVIDIA.
 
-AMD FidelityFX Super Resolution 3.1
-  The FSR 3.1 upscaler and frame generation (amd_fidelityfx_*_vk.dll) from the AMD FidelityFX SDK 2.4.0.
+AMD FidelityFX Super Resolution on Windows
+  The FSR 3.1 and FSR 4 upscalers and FSR 3.1 frame generation use the signed Vulkan libraries
+  (amd_fidelityfx_*_vk.dll) from the AMD FidelityFX SDK 2.4.0.
   Copyright (c) Advanced Micro Devices, Inc. MIT license: FidelityFX-LICENSE.txt in this folder (the same text also
   covers the FidelityFX shader code built into the program).
+
+Built-in FSR 3.1
+  Linux and Windows include native FSR 3.1 from AMD FidelityFX SDK v1.1.4 and Vulkan integration from
+  SavageWindRecomp and totk-pc-recomp. Their MIT licenses are in fsr3/LICENSE.txt, fsr3/LICENSE-SavageWind.txt
+  and fsr3/LICENSE-TotK.txt. Windows uses these shaders on devices that expose only CPU-visible device-local memory.
+
+AMD FidelityFX Super Resolution 4 on Linux x86_64
+  The FSR 4.1.2 provider uses fsr4up-vk and AMD's SDK 2.4.0 shaders. See fsr4up-vk/LICENSE and
+  fsr4up-vk/THIRD_PARTY_NOTICES.md in the Linux package.
 
 RenHDrum
   HD vibration for DualSense and other controllers (renhdrum.dll 0.5.0, https://github.com/trzz1214/RenHDrum).

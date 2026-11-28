@@ -56,6 +56,8 @@ typedef struct VkCtx {
     uint32_t clk_family;                    // dedicated compute-only family for AMD clock keeper, VK_QUEUE_FAMILY_IGNORED
     VkQueue clk_queue;                      // dedicated compute-only queue for AMD clock keeper, NULL when absent
     int has_oflow;
+    int fsr4_at_start;                  // the optional FSR 4 device features were requested
+    int fsr4_features;                  // common Vulkan facilities for a 4.x network (the provider checks which one)
     int xfer_shared;                        // 1: no separate queue; serialise with gfx_queue
     VmaAllocator vma;
     VkSemaphore timeline;                   // one timeline semaphore; values are issued by vk_sync.c

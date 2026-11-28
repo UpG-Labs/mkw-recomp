@@ -1,4 +1,4 @@
-"""Optional third-party libraries (DLSS, FSR 3.1, RenHDrum) fetched from their official sources when the player turns
+"""Optional third-party libraries (DLSS, FSR 3.1/4, RenHDrum) fetched from their official sources when the player turns
 their option on, each checked against the size and sha256 pinned in libs.tsv and put beside the program.
 
 Why: players had to find these files and copy them by hand, and kept asking how (Discord, #788, #803). None of them is
@@ -14,7 +14,7 @@ Exit codes: 0 done, 1 failed.
 
 Usage: python -I libs.py missing --features dlss,fsr3 --dir DIR [--os linux|windows]
        python -I libs.py fetch --features dlss,fsr3 --dir DIR [--os linux|windows]
-Features: dlss, dlssg, fsr3, fsr3fg, renhdrum (the rows of libs.tsv for that system; none is not an error).
+Features: dlss, dlssg, fsr3 (the Windows loader and upscaler for both FSR 3.1 and 4), fsr3fg, renhdrum.
 """
 
 import argparse

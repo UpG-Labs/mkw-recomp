@@ -677,7 +677,7 @@ static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR|FILE.nup|FILE.nx] [--nup FILE] [--profile DIR] [--mod NAME]... [--launcher | --play | --selftest | --probe-loader | --probe-plugin | "
                     "--probe-cfg | --probe-kernel | --probe-audio | --probe-services | --probe-fs | --probe-gfx-abi | "
                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-vkmem | "
-                    "--probe-vkexec | --probe-astc | --probe-framegen | --probe-gpu-clocks | --probe-fps | --probe-wheel | --probe-oflow | --probe-fsr-fg | --probe-merge | --probe-spill | --probe-share | --probe-discord | --probe-dsu | --probe-texpre | --texpre | --prewarm | --gpu-key | --boot |--seconds S [--shot PNG]]\n", argv0);
+                    "--probe-vkexec | --probe-astc | --probe-framegen | --probe-gpu-clocks | --probe-fps | --probe-wheel | --probe-oflow | --probe-fsr-upscale | --probe-fsr-fg | --probe-merge | --probe-spill | --probe-share | --probe-discord | --probe-dsu | --probe-texpre | --texpre | --prewarm | --gpu-key | --boot |--seconds S [--shot PNG]]\n", argv0);
     return 2;
 }
 
@@ -1010,6 +1010,11 @@ int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "--unpack")) return pack_unpack_main(argc - 2, argv + 2);
     // --verify PACKAGE: every file of a packed dump read back and its .zs files decompressed (sdk/fs/pack_verify.c)
     if (argc >= 2 && !strcmp(argv[1], "--verify")) return pack_verify_main(argc - 2, argv + 2);
+    // The release can exercise the upscaler before setup: its synthetic inputs do not need the guest address space.
+    if (argc == 2 && !strcmp(argv[1], "--probe-fsr-upscale")) {
+        cfg_init();
+        return probe_fsr_upscale();
+    }
     if (want_launcher(argc, argv)) return run_launcher(argc, argv);
     wait_restarted_from();   // before the address space, the profile's lock and the GPU are claimed
 #ifdef __linux__

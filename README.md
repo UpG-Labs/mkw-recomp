@@ -108,8 +108,9 @@ To add your machine to the performance list, open a
 Beyond the console, all optional and off (or at the console's value) by default:
 
 - **Display**: any internal resolution, 21:9 / 32:9 / 48:9, AMD FSR 1 scaling, HDR, VSync, mailbox or immediate presentation.
-- **DLSS and FSR 3.1**: NVIDIA DLSS and AMD FSR 3.1 upscaling (or DLAA at full resolution) and NVIDIA Reflex, in
-  Graphics > Resolution; on Windows their libraries download from NVIDIA's and AMD's own releases when you pick them.
+- **Temporal upscaling**. Choose NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4 under Graphics > Resolution. FSR 4 needs a
+  compatible GPU and driver. Windows downloads the vendor libraries on demand and includes a built-in FSR 3.1 path
+  for compatible integrated GPUs. The Linux x86_64 AppImage includes both FSR upscalers. DLSS supports DLAA at full resolution. [Upscaling and NVIDIA Reflex settings](docs/project/upscaling.md).
 - **Frame generation**: frames made between the game's (30 fps shown at 60, or 240), by our own engine, DLSS or
   FSR 3.1. Smoother, not faster; fast motion and the minimap can smear.
 - **Frame rate**: 20 and 15 fps besides 60 and 30; Automatic drops to them when frames take too long, so a slow GPU
@@ -192,7 +193,6 @@ Everything generated goes to `build/`, never to git.
 | [tools/](tools/README.md) | Analysis, setup, build, game runs, diagnostics |
 | [tests/](tests/README.md) | Tests without the game or a GPU, run in the CI on Linux and Windows |
 | [docs/](docs/README.md) | Research, sources, performance |
-| [third_party/](third_party/README.md) | Sources built into the Linux runtime: the FidelityFX SDK's FSR 3 upscaler |
 | `.github/` | CI, issue and pull request templates |
 
 At the root: `pyproject.toml` and `uv.lock` (the tools' Python environment), `.gitignore`, `.gitattributes`
@@ -237,10 +237,10 @@ what was taken (code from MIT projects only; from GPL projects, ideas only):
 [docs/project/research.md](docs/project/research.md#sources).
 
 This product uses **NVIDIA DLSS** (Super Resolution and Frame Generation, NVIDIA DLSS SDK, © NVIDIA Corporation),
-**AMD FidelityFX Super Resolution 3.1** (© Advanced Micro Devices, MIT) and **RenHDrum** (MIT) for HD vibration. They
-are not in the package: the settings download each one from its maker's release when you pick it. NVIDIA, NVIDIA RTX
-and DLSS are trademarks of NVIDIA Corporation; this project is not sponsored or endorsed by NVIDIA or AMD. Their
-notices and licenses are in the package's `licenses/` folder
+**AMD FidelityFX Super Resolution 3.1 and 4** (© Advanced Micro Devices, MIT) and **RenHDrum** (MIT) for HD vibration.
+The Windows settings download these libraries on demand. The Linux x86_64 AppImage includes the native FSR upscalers.
+NVIDIA, NVIDIA RTX and DLSS are trademarks of NVIDIA Corporation. This project is not sponsored or endorsed by NVIDIA
+or AMD. Their notices and licenses are in the package's `licenses/` folder
 ([tools/build/THIRD_PARTY_NOTICES.txt](tools/build/THIRD_PARTY_NOTICES.txt)).
 
 Mario Kart World is © Nintendo. This project is not affiliated with or endorsed by Nintendo, contains no game code or

@@ -91,6 +91,8 @@ int vk_fg_uneven(void);
 // The notes under the upscaler, frame generation engine and Reflex rows for their values now: 0 none, 1 after a
 // restart, 2 not available on this PC (gfx/vk/exec/vk_temporal.c, gfx/vk/device/vk_reflex_frame.c)
 int vk_tmp_menu_state(const char *key);
+// FSR 3.1 can run without the AMD DLL once the active Windows device is known to use the built-in upscaler.
+int vk_tmp_fsr3_uses_builtin(void);
 int vk_rfx_menu_state(void);
 // (gfx/vk/mem/vk_headroom.c) a discrete GPU's VRAM at or past the driver's live budget: the note under the resolution
 int vk_vram_full(void);

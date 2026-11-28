@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dist import WIN_DLLS, fetch  # noqa: E402
+import fsr4_linux  # noqa: E402
 import sysroot  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,13 +55,15 @@ LICENSES = {"SDL3": "usr/local/share/doc/SDL3/LICENSE.txt", "libopus": "usr/shar
             "libvpx": "usr/share/doc/libvpx6/copyright", "zstd": "usr/local/share/doc/zstd/LICENSE"}  # fmt: skip
 GAME_MARKER = "MKW_RECOMP_" + "GENERATED_FROM_GAME_CODE"
 # The licences of code built into the runtime and of the libraries the settings download (libs.tsv), in licenses/ of
-# both packages: FidelityFX (its shader in the runtime, FSR 3.1's DLLs), RenHDrum (its C bridge, its DLL) and the
+# both packages: FidelityFX (the built-in FSR shaders and downloaded DLLs), RenHDrum (its C bridge, its DLL) and the
 # notice naming each downloaded library, NVIDIA DLSS's attribution included (its SDK licence, RTX supplement 7.1b).
 THIRD_PARTY = {"FidelityFX-LICENSE.txt": "runtime/third_party/ffx_sdk/LICENSE.txt",
                "RenHDrum-LICENSE-MIT": "runtime/input/renhdrum_LICENSE-MIT",
                "NotoSansArabic-OFL.txt": "runtime/ui/fonts/LICENSE-NotoSansArabic.txt",
                "NotoSansDevanagari-OFL.txt": "runtime/ui/fonts/LICENSE-NotoSansDevanagari.txt",
                "THIRD_PARTY_NOTICES.txt": "tools/build/THIRD_PARTY_NOTICES.txt"}  # fmt: skip
+for name in ("LICENSE.txt", "LICENSE-SavageWind.txt", "LICENSE-TotK.txt"):
+    THIRD_PARTY[f"fsr3/{name}"] = f"runtime/third_party/FidelityFX/{name}"
 
 APPRUN = """#!/bin/sh
 # The AppImage's entry (tools/build/release.py). Mounted (APPIMAGE set, read-only), the runtime runs from a copy in the
@@ -147,7 +150,9 @@ def licenses(dst: Path) -> None:
     dst.mkdir()
     shutil.copy2(ROOT / "LICENSE", dst / "mkw-recomp-LICENSE")
     for name, rel in THIRD_PARTY.items():
-        shutil.copy2(ROOT / rel, dst / name)
+        target = dst / name
+        target.parent.mkdir(exist_ok=True)
+        shutil.copy2(ROOT / rel, target)
     for name, rel in LICENSES.items():
         shutil.copy2(sysroot.SYSROOT / rel, dst / f"{name}-copyright")
 
@@ -169,14 +174,18 @@ def launcher_manifest(version: str, *, windows: bool) -> str:
     return json.dumps(manifest, indent=2) + "\n"
 
 
+def check_linux_baseline(exe: Path) -> None:
+    glibc = subprocess.run(["objdump", "-T", str(exe)], capture_output=True, text=True, check=True).stdout
+    newest = max((tuple(map(int, v.split("."))) for v in set(_glibc_versions(glibc))), default=(0, 0))
+    if newest > (2, 31):  # built against the machine's glibc: the AppImage would need that glibc or newer
+        sys.exit(f"{exe} needs glibc {'.'.join(map(str, newest))}. Rebuild it against {sysroot.SYSROOT}.")
+
+
 def linux(dist: Path, version: str, arch: str = "x86_64", noavx2: bool = False) -> Path:
     """The AppImage. noavx2 (x86_64): the package for CPUs without AVX2 (#82, discussion #833), as windows() does: mkw
     built for x86-64-v2 (build/dist/linux-noavx2) and setup/cpu-level naming v2."""
     exe = ROOT / "build/dist/linux-noavx2/mkw" if noavx2 else dist / "mkw"
-    glibc = subprocess.run(["objdump", "-T", str(exe)], capture_output=True, text=True, check=True).stdout
-    newest = max((tuple(map(int, v.split("."))) for v in set(_glibc_versions(glibc))), default=(0, 0))
-    if newest > (2, 31):  # built against the machine's glibc: the AppImage would need that glibc or newer
-        sys.exit(f"{exe} needs glibc {'.'.join(map(str, newest))}: build.py --sysroot {sysroot.SYSROOT}")
+    check_linux_baseline(exe)
     app = OUT / "AppDir"
     shutil.rmtree(app, ignore_errors=True)
     app.mkdir(parents=True)
@@ -187,6 +196,8 @@ def linux(dist: Path, version: str, arch: str = "x86_64", noavx2: bool = False) 
         (app / "setup/cpu-level").write_text("v2\n")
     bundle_libs(exe, app / "lib")
     licenses(app / "licenses")
+    if arch == "x86_64":
+        check_linux_baseline(fsr4_linux.stage(sysroot.SYSROOT, app))
     check_no_game(app)
     (app / "AppRun").write_text(APPRUN)
     (app / "AppRun").chmod(0o755)
