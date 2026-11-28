@@ -1,8 +1,7 @@
-// AMD FSR 3.1 upscaling for vk_temporal.c through AMD's FidelityFX API library, loaded at run time from the
-// executable's folder: amd_fidelityfx_loader_vk.dll (FidelityFX SDK 2.x, with its upscaler provider
-// amd_fidelityfx_upscaler_vk.dll beside it), else the older single amd_fidelityfx_vk.dll. The API's headers are in
-// third_party/ffx_sdk (MIT, AMD). One context per render and output size; FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION lets
-// the game's dynamic resolution change the render size below the context's without a new one.
+// FSR upscaling through AMD's FidelityFX API (MIT, runtime/third_party/ffx_sdk). Windows uses AMD's SDK 2.x
+// loader and providers beside mkw.exe, or the legacy 3.1 DLL. Linux FSR 4 uses the bundled native Vulkan
+// provider in lib/. Query the providers on this device and pin the requested version when creating a context.
+// Render-size changes within a context's maximum keep their history; changing algorithms resets it.
 //
 // The inputs are vk_temporal.c's: the tonemapped scene (perceptual colour, so FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB
 // unless the game draws HDR), the D32 depth (0 near, 1 far), and the motion vectors in render pixels from this frame to
@@ -10,33 +9,32 @@
 #ifdef _WIN32
 #include <windows.h>
 #include "ffx_game_field_spv.h"
+#else
+#include <dlfcn.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+// The SDK uses MSVC warning pragmas and marks these function declarations dllexport on Linux too.
+// We resolve the functions from the library by name on both platforms.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunknown-pragmas"
+#pragma clang diagnostic ignored "-Wignored-attributes"
 #include "ffx_api.h"
 #include "ffx_upscale.h"
 #include "ffx_framegeneration.h"
 #include "vk/ffx_api_vk.h"
+#pragma clang diagnostic pop
 
 extern "C" {
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "platform/platform.h"
 #include "vk.h"
 #include "vk_temporal.h"
 }
-
-#if defined(__linux__)
-// Linux: the FSR 3 upscaler of the FidelityFX SDK built into the runtime (vk_tmp_fsr3_sdk.cpp), AMD's API library
-// being Windows only. Frame generation stays unavailable there.
-extern "C" int vk_tmp_fsr3_sdk_load(void);
-extern "C" int vk_tmp_fsr3_sdk_upscale(VkCommandBuffer cb, const VkTmpRes *color, const VkTmpRes *depth,
-                                       const VkTmpRes *mv, const VkTmpRes *out, float jx, float jy, int reset,
-                                       float frame_ms, float znear, float zfar, float fov_y, int hdr, float sharpness);
-extern "C" void vk_tmp_fsr3_sdk_shutdown(void);
-#endif
 
 namespace {
 
@@ -51,7 +49,51 @@ struct FfxApi {
     char path[1024] = {};
 };
 FfxApi A;   // the upscaler provider, and the standard frame-generation provider
+#ifdef _WIN32
 FfxApi B;   // opt-in MKW_FFX_FG_LIBRARY provider for frame generation only
+#endif
+PlatMutex provider_lock = PLAT_MUTEX_INIT;   // launcher/menu and replay can both check availability
+struct Version {
+    uint64_t id = 0;
+    unsigned minor = 0, patch = 0;
+};
+struct {
+    Version fsr3, fsr4;
+    bool queried = false;
+} versions;
+
+// The SDK's IDs are opaque. Choose the newest matching display version and pass the exact returned ID back to create.
+void query_versions(const VkCtx *c) {
+    versions.queried = true;
+    VkDeviceContext device = {c->device, c->phys, vkGetDeviceProcAddr};
+    ffxQueryDescGetVersions q = {};
+    q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+    q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+    q.device = &device;
+    uint64_t count = 0;
+    q.outputCount = &count;
+    if (A.query(nullptr, &q.header) != FFX_API_RETURN_OK || !count || count > SIZE_MAX / sizeof(uint64_t)) {
+        rt_log("ffx: %s listed no usable upscaler on %s", A.path, c->props.deviceName);
+        return;
+    }
+    const uint64_t capacity = count;
+    auto *ids = (uint64_t *)calloc(capacity, sizeof(uint64_t));
+    auto **names = (const char **)calloc(capacity, sizeof(const char *));
+    q.versionIds = ids;
+    q.versionNames = names;
+    if (ids && names && A.query(nullptr, &q.header) == FFX_API_RETURN_OK && count <= capacity) {
+        for (uint64_t i = 0; i < count; i++) {
+            unsigned major, minor, patch;
+            if (!ids[i] || !names[i] || sscanf(names[i], "%u.%u.%u", &major, &minor, &patch) != 3) continue;
+            Version *v = major == 4 ? &versions.fsr4 : major == 3 && minor == 1 ? &versions.fsr3 : nullptr;
+            if (v && (!v->id || minor > v->minor || (minor == v->minor && patch > v->patch)))
+                *v = {ids[i], minor, patch};
+            rt_log("ffx: %s offers %s on %s", A.path, names[i], c->props.deviceName);
+        }
+    }
+    free(ids);
+    free(names);
+}
 
 // ", N MiB of VRAM" for a context's log line, from the provider's own count (q: its GPU memory usage query, which
 // writes *u), or "" when it does not answer. #880: on a 4 GB card the upscaler and frame generation filled the VRAM.
@@ -67,12 +109,14 @@ void vram_of(const FfxApi &api, ffxContext *ctx, ffxQueryDescHeader *q, const Ff
 struct Ctx {
     ffxContext ctx = nullptr;
     uint32_t mw = 0, mh = 0, ow = 0, oh = 0;
-    int hdr = -1;
-    uint64_t used = 0;
+    int hdr = -1, engine = VK_TMP_OFF;
+    unsigned view = 0;
+    uint64_t used = 0, frame = 0;
 };
 struct {
-    Ctx c[3];
-    int cur = 0, failed = 0;
+    Ctx c[7];   // full-screen targets plus four split-screen histories
+    unsigned cur = 0;
+    int failed = 0;
     uint64_t tick = 0;
     ffxContext ctx = nullptr;   // the current one's
 } U;
@@ -123,18 +167,19 @@ void destroy_ctx() {
     U.ctx = nullptr;
 }
 
-int context_for(uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, int hdr, int *changed) {
+int context_for(int engine, uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, int hdr, int *changed) {
     U.tick++;
-    for (int i = 0; i < 3; i++) {
+    for (unsigned i = 0; i < sizeof U.c / sizeof U.c[0]; i++) {
         Ctx &x = U.c[i];
-        if (x.ctx && x.ow == ow && x.oh == oh && mw <= x.mw && mh <= x.mh && x.hdr == hdr) {
-            *changed = i != U.cur;
+        if (x.ctx && x.view == vk_tmp_ffx_view && x.engine == engine && x.ow == ow && x.oh == oh && mw <= x.mw && mh <= x.mh && x.hdr == hdr) {
+            *changed = vk_tmp_ffx_frame ? x.frame + 1 != vk_tmp_ffx_frame : i != U.cur;
+            x.frame = vk_tmp_ffx_frame;
             U.cur = i, x.used = U.tick, U.ctx = x.ctx;
             return 1;
         }
     }
-    int pick = 0;
-    for (int i = 0; i < 3; i++) {
+    unsigned pick = 0;
+    for (unsigned i = 0; i < sizeof U.c / sizeof U.c[0]; i++) {
         if (!U.c[i].ctx) { pick = i; break; }
         if (U.c[i].used < U.c[pick].used) pick = i;
     }
@@ -147,11 +192,14 @@ int context_for(uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, int hdr, int
     ffxCreateContextDescUpscale d = {};
     d.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     d.flags = FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION | (hdr ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE : 0);
+    if (engine == VK_TMP_FSR4 && !hdr) d.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
     d.maxRenderSize = {mw, mh};
     d.maxUpscaleSize = {ow, oh};
     d.fpMessage = message;
     ffxCreateBackendVKDesc be = {};
     ffxCreateBackendVKDesc_DEPRECATED old = {};
+    ffxOverrideVersion selection = {};
+    ffxCreateContextDescUpscaleVersion api_version = {};
     if (A.legacy) {
         old.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
         old.vkDevice = c->device, old.vkPhysicalDevice = c->phys, old.vkDeviceProcAddr = vkGetDeviceProcAddr;
@@ -160,15 +208,25 @@ int context_for(uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, int hdr, int
         be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
         be.deviceContext.vkDevice = c->device, be.deviceContext.vkPhysicalDevice = c->phys;
         be.deviceContext.vkDeviceProcAddr = vkGetDeviceProcAddr;
-        d.header.pNext = &be.header;
+        api_version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+        api_version.version = FFX_UPSCALER_VERSION;
+        selection.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+        selection.versionId = engine == VK_TMP_FSR4 ? versions.fsr4.id : versions.fsr3.id;
+        d.header.pNext = &api_version.header;
+        api_version.header.pNext = &selection.header;
+        selection.header.pNext = &be.header;
     }
     Ctx &x = U.c[pick];
+    vk_queue_lock();   // a provider may submit setup work while creating its context
     ffxReturnCode_t r = A.create(&x.ctx, &d.header, nullptr);
+    vk_queue_unlock();
     if (r != FFX_API_RETURN_OK) {
         x.ctx = nullptr, U.ctx = nullptr;
         if (U.failed++ < 4) rt_log("ffx: upscaling context %ux%u -> %ux%u could not be created (%u)", mw, mh, ow, oh, r);
         return 0;
     }
+    x.engine = engine;
+    x.view = vk_tmp_ffx_view, x.frame = vk_tmp_ffx_frame;
     x.mw = mw, x.mh = mh, x.ow = ow, x.oh = oh, x.hdr = hdr, x.used = U.tick;
     U.ctx = x.ctx;
     FfxApiEffectMemoryUsage mem = {};
@@ -176,7 +234,8 @@ int context_for(uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, int hdr, int
     q.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GPU_MEMORY_USAGE, q.gpuMemoryUsageUpscaler = &mem;
     char vram[48];
     vram_of(A, &x.ctx, &q.header, mem, vram, sizeof vram);
-    rt_log("ffx: FSR upscaling context %ux%u -> %ux%u%s%s", mw, mh, ow, oh, hdr ? ", HDR" : "", vram);
+    rt_log("ffx: FSR %s context %ux%u -> %ux%u%s%s", engine == VK_TMP_FSR4 ? "4" : "3.1",
+           mw, mh, ow, oh, hdr ? ", HDR" : "", vram);
     return 1;
 }
 
@@ -285,16 +344,16 @@ PFN_vkGetDeviceProcAddr fg_proc_address() {
     return vkGetDeviceProcAddr;
 }
 
-#ifdef _WIN32
-void load_api_exports(FfxApi &api, HMODULE lib) {
-    api.create = (PfnFfxCreateContext)(void *)GetProcAddress(lib, "ffxCreateContext");
-    api.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(lib, "ffxDestroyContext");
-    api.configure = (PfnFfxConfigure)(void *)GetProcAddress(lib, "ffxConfigure");
-    api.query = (PfnFfxQuery)(void *)GetProcAddress(lib, "ffxQuery");
-    api.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(lib, "ffxDispatch");
+void load_api_exports(FfxApi &api, void *library) {
+    api.create = (PfnFfxCreateContext)plat_lib_sym(library, "ffxCreateContext");
+    api.destroy = (PfnFfxDestroyContext)plat_lib_sym(library, "ffxDestroyContext");
+    api.configure = (PfnFfxConfigure)plat_lib_sym(library, "ffxConfigure");
+    api.query = (PfnFfxQuery)plat_lib_sym(library, "ffxQuery");
+    api.dispatch = (PfnFfxDispatch)plat_lib_sym(library, "ffxDispatch");
     api.ok = api.create && api.destroy && api.configure && api.query && api.dispatch;
 }
 
+#ifdef _WIN32
 int absolute_library_path(const char *path) {
     int drive = ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
                 path[1] == ':' && (path[2] == '\\' || path[2] == '/');
@@ -326,9 +385,6 @@ FfxApi *load_explicit_fg_api(const char *override) {
 #endif
 
 FfxApi *fg_api() {
-#if defined(__linux__)
-    return nullptr;   // A stands for the built-in upscaler only (vk_tmp_ffx_load)
-#endif
     const char *override = cfg_get("MKW_FFX_FG_LIBRARY");
     if (override && *override) {
 #ifdef _WIN32
@@ -344,60 +400,115 @@ FfxApi *fg_api() {
     return &A;
 }
 
-}  // namespace
-
-extern "C" int vk_tmp_ffx_load(void) {
+// Called with provider_lock held. Libraries outlive all deferred GPU context destruction.
+int load_provider() {
     if (A.tried) return A.ok;
     A.tried = 1;
 #ifdef _WIN32
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-    while (n && path[n - 1] != '\\') n--;
+    char path[4096];
     static const char *const names[] = {"amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_vk.dll"};
     HMODULE m = nullptr;
     const char *override = cfg_get("MKW_FFX_LIBRARY");
     if (override && *override) {
         // Isolated source-provider experiments must not replace the player's signed DLLs. Explicit override uses
         // the current backend descriptor; an invalid path fails visibly instead of silently testing the stock DLL.
-        snprintf(path, sizeof path, "%s", override);
+        if (snprintf(path, sizeof path, "%s", override) >= (int)sizeof path) {
+            rt_log("ffx: diagnostic library path too long");
+            return 0;
+        }
         m = LoadLibraryA(path);
         A.legacy = 0;
         if (!m) rt_log("ffx: explicit diagnostic library %s could not be loaded (%lu)", path, GetLastError());
     } else {
+        char *cut = plat_exe_path(path, sizeof path) ? plat_last_sep(path) : nullptr;
+        if (!cut) {
+            rt_log("ffx: cannot locate the executable directory");
+            return 0;
+        }
+        const size_t n = (size_t)(cut + 1 - path);
         for (int i = 0; i < 2 && !m; i++) {
-            snprintf(path + n, MAX_PATH - n, "%s", names[i]);
-            m = LoadLibraryA(path);
+            if (snprintf(path + n, sizeof path - n, "%s", names[i]) >= (int)(sizeof path - n)) continue;
+            m = (HMODULE)plat_lib_open(path);
             A.legacy = i == 1;
         }
     }
     if (!m) {
-        rt_log("ffx: neither amd_fidelityfx_loader_vk.dll nor amd_fidelityfx_vk.dll next to mkw.exe: FSR 3.1 unavailable");
+        rt_log("ffx: neither amd_fidelityfx_loader_vk.dll nor amd_fidelityfx_vk.dll next to mkw.exe: AMD providers unavailable");
         return 0;
     }
     A.lib = m;
     snprintf(A.path, sizeof A.path, "%s", path);
-    load_api_exports(A, m);
-    rt_log("ffx[sr]: %s %s", A.path,
-           A.ok ? "loaded" : "lacks one or more of the five API entry points: FSR 3.1 unavailable");
-#elif defined(__linux__)
-    A.ok = vk_tmp_fsr3_sdk_load();
-    snprintf(A.path, sizeof A.path, "built-in FidelityFX SDK 1.1.4");
 #else
-    rt_log("ffx: FSR 3.1 is only wired on Windows and Linux in this build");
+    // AppRun supplies its mounted lib directory in LD_LIBRARY_PATH. The extracted runtime uses $ORIGIN/lib.
+    snprintf(A.path, sizeof A.path, "amd_fidelityfx_upscaler_vk.so");
+    A.lib = plat_lib_open(A.path);
+    if (!A.lib) {
+        rt_log("ffx: FSR 4 unavailable: %s", dlerror());
+        return 0;
+    }
 #endif
+    load_api_exports(A, A.lib);
+    rt_log("ffx[sr]: %s %s", A.path, A.ok ? "loaded" : "lacks the FidelityFX API entry points");
     return A.ok;
 }
 
-extern "C" int vk_tmp_ffx_upscale(VkCommandBuffer cb, const VkTmpRes *color, const VkTmpRes *depth, const VkTmpRes *mv,
-                                  const VkTmpRes *out, float jx, float jy, int reset, float frame_ms, float znear,
-                                  float zfar, float fov_y, int hdr, float sharpness) {
-    if (!A.ok) return 0;
-#if defined(__linux__)
-    return vk_tmp_fsr3_sdk_upscale(cb, color, depth, mv, out, jx, jy, reset, frame_ms, znear, zfar, fov_y, hdr,
-                                   sharpness);
+}  // namespace
+
+extern "C" int vk_tmp_ffx_load(void) {
+#ifdef _WIN32
+    plat_mutex_lock(&provider_lock);
+    int ok = load_provider();
+    plat_mutex_unlock(&provider_lock);
+    return ok;
+#else
+    // The Linux shared library only implements upscaling. Frame generation uses the port's own engine.
+    return 0;
 #endif
+}
+
+extern "C" int vk_tmp_fsr3_uses_builtin(void) {
+#ifdef _WIN32
+    const VkCtx *c = vk_ctx();
+    if (!c) return 0;
+    // SDK 2.4.0 backend/vk/ffx_vk.cpp (findMemoryTypeIndex) rejects host-visible types for device-local
+    // images. On a UMA-only device, the source backend can use the available host-visible memory.
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++) {
+        VkMemoryPropertyFlags props = c->mem_props.memoryTypes[i].propertyFlags;
+        if ((props & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) return 0;
+    }
+    return 1;
+#else
+    return 1;
+#endif
+}
+
+extern "C" int vk_tmp_ffx_available(int engine) {
+    if (engine == VK_TMP_FSR3 && vk_tmp_fsr3_uses_builtin()) return vk_tmp_fsr3_builtin_available();
+    if (engine != VK_TMP_FSR4 && engine != VK_TMP_FSR3) return 0;
+    const VkCtx *c = vk_ctx();
+    if (engine == VK_TMP_FSR4 && c && (!c->fsr4_at_start || !c->fsr4_features)) return 0;
+    plat_mutex_lock(&provider_lock);
+    int ok = load_provider();
+    if (ok && A.legacy) {
+        ok = engine == VK_TMP_FSR3;
+    } else if (ok && c) {
+        if (!versions.queried) query_versions(c);
+        ok = (engine == VK_TMP_FSR4 ? versions.fsr4.id : versions.fsr3.id) != 0;
+    }
+    plat_mutex_unlock(&provider_lock);
+    return ok;
+}
+
+extern "C" int vk_tmp_ffx_upscale(int engine, VkCommandBuffer cb, const VkTmpRes *color, const VkTmpRes *depth,
+                                  const VkTmpRes *mv, const VkTmpRes *out, float jx, float jy, int reset, float frame_ms, float znear,
+                                  float zfar, float fov_y, int hdr, float sharpness) {
+    if (engine == VK_TMP_FSR3 && vk_tmp_fsr3_uses_builtin())
+        return vk_tmp_fsr3_builtin_upscale(cb, color, depth, mv, out, jx, jy, reset, frame_ms, znear, zfar, fov_y, hdr,
+                                          sharpness);
+    if (!vk_tmp_ffx_available(engine)) return 0;
     int changed = 0;
-    if (!context_for(color->w, color->h, out->w, out->h, hdr, &changed)) return 0;
+    if (!context_for(engine, color->w, color->h, out->w, out->h, hdr, &changed)) return 0;
     if (changed) reset = 1;
     ffxDispatchDescUpscale d = {};
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -666,10 +777,10 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
 }
 
 extern "C" void vk_tmp_ffx_shutdown(void) {
-#if defined(__linux__)
-    vk_tmp_fsr3_sdk_shutdown();
-    return;
-#endif
+    vk_tmp_fsr3_builtin_shutdown();
     if (A.ok) destroy_ctx();
     fg_destroy();
+    plat_mutex_lock(&provider_lock);
+    versions = {};
+    plat_mutex_unlock(&provider_lock);
 }

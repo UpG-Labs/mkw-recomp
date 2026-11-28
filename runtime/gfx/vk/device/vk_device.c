@@ -18,6 +18,18 @@
 #include "vk_gpu_check.h"
 #include "platform/platform.h"
 
+// The Steam Runtime's Vulkan headers (309) predate float8. This feature structure is the only newer ABI needed
+// here, from Khronos Vulkan-Headers 6802bb4733b63ed5efd3adb308a6c885ef180ea1 (MIT); no new loader symbols are required.
+#ifndef VK_EXT_shader_float8
+#define VK_EXT_SHADER_FLOAT8_EXTENSION_NAME "VK_EXT_shader_float8"
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT ((VkStructureType)1000567000)
+typedef struct {
+    VkStructureType sType;
+    void *pNext;
+    VkBool32 shaderFloat8, shaderFloat8CooperativeMatrix;
+} VkPhysicalDeviceShaderFloat8FeaturesEXT;
+#endif
+
 static VkCtx g_vk;
 static int g_ready;
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
@@ -343,6 +355,8 @@ typedef struct {
     VkPhysicalDevicePresentIdFeaturesKHR presentid;
     VkPhysicalDeviceOpticalFlowFeaturesNV oflow;
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives;
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix;
+    VkPhysicalDeviceShaderFloat8FeaturesEXT float8;
     VkPhysicalDeviceComputeOccupancyPriorityFeaturesNV occ;
     VkPhysicalDevicePresentWaitFeaturesKHR pwait;
 } FeatureChain;
@@ -352,7 +366,7 @@ static int create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[48];   // every optional extension at once nears 32
+    const char *ext[64];   // room for the optional upscaler and frame generation extensions together
     uint32_t n_ext = 0;
     int has_compute_derivatives = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
@@ -378,12 +392,21 @@ static int create_device(void) {
             OPTIONAL_EXT(has_depth_clip_control, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, clip,
                          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT);
     }
-    // Recent DXC gives the SDK's SPD QuadReadAcross operations explicit linear compute-quad semantics. Keep the
-    // optional capability confined to source-provider experiments; ordinary shipped provider/device defaults stay.
+    // The 4.x provider selects a network from the physical device's capabilities. Enable those features on
+    // the logical device as well. INT8 runs without cooperative matrices, and some networks use linear derivatives.
+    g_vk.fsr4_at_start = vk_tmp_engine() == VK_TMP_FSR4;
+    if (g_vk.fsr4_at_start && has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) &&
+        has_ext(ep, ne, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME)) {
+        ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
+        CHAIN(cooperative_matrix, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR);
+        ext[n_ext++] = VK_EXT_SHADER_FLOAT8_EXTENSION_NAME;
+        CHAIN(float8, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT);
+    }
+    // Recent DXC also uses linear derivatives for the diagnostic frame generation provider's SPD QuadReadAcross.
     const char *ffx_library = cfg_get("MKW_FFX_FG_LIBRARY");
     if (!ffx_library || !*ffx_library) ffx_library = cfg_get("MKW_FFX_LIBRARY");
     const char *compute_derivatives = cfg_get("MKW_FFX_COMPUTE_DERIV");
-    if (ffx_library && *ffx_library && !(compute_derivatives && !strcmp(compute_derivatives,"0")) &&
+    if ((g_vk.fsr4_at_start || (ffx_library && *ffx_library && !(compute_derivatives && !strcmp(compute_derivatives, "0")))) &&
         has_ext(ep, ne, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
         has_compute_derivatives = 1;
         ext[n_ext++] = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME;
@@ -489,7 +512,8 @@ static int create_device(void) {
         gpl_link = tail;
         CHAIN(gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT);
     }
-    vk_tmp_device_exts(g_vk.instance, g_vk.phys, ep, ne, ext, &n_ext, 48);   // NGX's (vk_temporal.c)
+    const uint32_t ext_cap = sizeof ext / sizeof *ext;
+    vk_tmp_device_exts(g_vk.instance, g_vk.phys, ep, ne, ext, &n_ext, ext_cap - 4);   // NGX's (vk_temporal.c)
     // NVIDIA Reflex (vk_reflex_frame.c): VK_NV_low_latency2, and VK_KHR_present_id so its markers name the presents.
     // Only when MKW_REFLEX is not off at start: with it the swapchain is made with latencyModeEnable, which changes
     // the driver's present path for every NVIDIA player (PR 462 review). Turned on later in the menu: after a restart.
@@ -497,7 +521,7 @@ static int create_device(void) {
     for (uint32_t i = 0; i < ne; i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) {
             g_vk.low_latency2_have = 1;
-            if (rfx_start && n_ext < 46)
+            if (rfx_start && n_ext < ext_cap - 3)
                 g_vk.low_latency2_spec = ep[i].specVersion, ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
         }
     // VK_KHR_present_id and present_wait as in main: only for what reads them (Reflex's markers, the vblank clock of
@@ -523,6 +547,21 @@ static int create_device(void) {
         rt_log("vk: source FSR provider compute-quad derivatives: extension %d, linear %d, quads %d",
                has_compute_derivatives, c->compute_derivatives.computeDerivativeGroupLinear,
                c->compute_derivatives.computeDerivativeGroupQuads);
+    if (g_vk.fsr4_at_start) {
+        VkPhysicalDeviceVulkan13Properties props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &props};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+        int wave32 = c->f13.subgroupSizeControl && props.minSubgroupSize <= 32 && props.maxSubgroupSize >= 32 &&
+                     (props.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
+        int fp8 = c->cooperative_matrix.cooperativeMatrix && c->float8.shaderFloat8 &&
+                  c->float8.shaderFloat8CooperativeMatrix && c->f2.features.shaderInt16 && c->f12.shaderInt8 &&
+                  c->f12.vulkanMemoryModel && c->f11.variablePointers && c->f11.variablePointersStorageBuffer &&
+                  c->f11.storageBuffer16BitAccess;
+        g_vk.fsr4_features = wave32 && c->f12.shaderFloat16 && c->f2.features.shaderStorageImageExtendedFormats &&
+                             (fp8 || c->f13.shaderIntegerDotProduct);
+        rt_log("vk: FSR 4 device features: wave32 %d, FP8 matrices %d, integer dot product %d, linear derivatives %d",
+               wave32, fp8, c->f13.shaderIntegerDotProduct, c->compute_derivatives.computeDerivativeGroupLinear);
+    }
     vk_caps_features(&c->f2.features);
     if (gpl_link) {
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp = {

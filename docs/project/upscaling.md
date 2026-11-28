@@ -1,20 +1,19 @@
-# DLSS, FSR 3.1, frame generation and Reflex
+# DLSS, FSR 3.1 and 4, frame generation and Reflex
 
-Optional, off by default. Settings in `mkw.ini` (section `[display]`) or the F1 menu's Screen tab. DLSS, DLSS Frame
-Generation and Reflex need NVIDIA's driver pieces loaded when the game starts: turned on from off in the menu, they
-apply after a restart, and the menu says so under their row ("Not available on this PC" when the GPU or driver cannot
-run them; the game's own picture and pacing stay).
+These options are off by default. Open **Graphics** in the launcher or F1 menu, or edit `[display]` in `mkw.ini`.
+DLSS, DLSS Frame Generation and Reflex need NVIDIA driver components loaded at startup. The menu shows when a change
+requires a restart and when the selected GPU or driver cannot run an option.
 
 | Setting | Values | What it does |
 |---|---|---|
-| `temporal` | `off`, `dlss`, `fsr3` | NVIDIA DLSS Super Resolution (RTX GPUs; `nvngx_dlss.dll`) or AMD FSR 3.1 (any GPU; on Windows `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, or the older `amd_fidelityfx_vk.dll`; built in on Linux) in the place of the game's own upscale. FSR 3.1 live; DLSS at the next start when the game started without it. Without a usable engine the game keeps its own resolution and the log says why |
+| `temporal` | `off`, `dlss`, `fsr3`, `fsr4` | Selects the game's own upscale, NVIDIA DLSS Super Resolution (RTX), AMD FSR 3.1, or AMD FSR 4 on supported hardware. Restart after changing the engine to apply its device features and render resolution |
 | `temporal_quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | The share of the screen's lines the race renders at (100, 67, 58, 50, 33 %). The game renders at most 1440 lines. At the next start |
 | `dlss_preset` | `default`, `j`, `k`, `l`, `m` | DLSS's model. Live |
-| `temporal_sharpness` | `0`..`100` | FSR 3.1's sharpening. Live |
-| `cas` | `off`, `on` | AMD's contrast adaptive sharpening (CAS) of the race after DLSS, DLAA or FSR 3.1, before the HUD. Needs `temporal` on. Live |
+| `temporal_sharpness` | `0`..`100` | The FSR upscaler's sharpening. Live |
+| `cas` | `off`, `on` | AMD's contrast adaptive sharpening (CAS) of the race after DLSS, DLAA or FSR, before the HUD. Needs `temporal` on. Live |
 | `cas_sharpness` | `0`..`100` | CAS's strength. Live |
 | `framegen` | `off`, `auto`, `2`, `3`, `4`, `120` | Frames shown per game frame, or a 120 fps display target. The target and Auto respect the display, swapchain and selected engine's limit |
-| `fg_engine` | `flow`, `dlss`, `fsr3` | Who makes those frames: the port's optical flow, DLSS Frame Generation (RTX 40/50; `nvngx_dlssg.dll`; up to 4x on RTX 50) or FSR 3.1 frame generation (one generated frame, 2x; `amd_fidelityfx_framegeneration_vk.dll`). DLSS-G and FSR FG need `temporal` on: they use its depth and motion vectors. Live, but DLSS-G at the next start when the game started without DLSS |
+| `fg_engine` | `flow`, `dlss`, `fsr3` | Who makes those frames: the port's optical flow, DLSS Frame Generation (RTX 40/50; `nvngx_dlssg.dll`; up to 4x on RTX 50) or Windows FSR 3.1 frame generation (one generated frame, 2x; `amd_fidelityfx_framegeneration_vk.dll`). DLSS-G and FSR FG need `temporal` on: they use its depth and motion vectors. Live, but DLSS-G at the next start when the game started without DLSS |
 | `reflex` | `off`, `on`, `boost` | NVIDIA Reflex through `VK_NV_low_latency2`. Live once the game started with it on; from off, at the next start |
 
 On Linux, DLSS needs NVIDIA's proprietary driver (its `libnvidia-ngx.so.1`) and the DLSS model,
@@ -32,13 +31,20 @@ curl -fL "$url" -o "<game folder>/libnvidia-ngx-dlss.so"
 With `resolution = 2160` (or a window taller than 1440 lines with `temporal` on), the upscaler writes the full output
 resolution and the HUD is drawn at it too (`MKW_TEMPORAL_RETARGET=0` turns that off).
 
-The libraries are not in the package (NVIDIA's licence forbids shipping DLSS's files on their own): picking DLSS, FSR
-3.1 or their frame generation in the launcher or the in-game menu downloads them from NVIDIA's and AMD's official
-releases next to `mkw.exe` (`tools/prepare/libs.py`, the files and their sha256 in `libs.tsv`), and the option row
-shows the progress; they load at the next start. A file already there is kept, so a newer DLSS put there by hand
-stays. On Linux only DLSS and DLSS frame generation, into the game folder (the AppImage's own folder is read-only):
-FSR 3.1's upscaler needs no download there, it is built into the runtime (AMD's FidelityFX SDK 1.1.4,
-`third_party/FidelityFX`), also per view in 3-4 player split screen; FSR frame generation has no Linux library.
+On Windows, select **AMD FSR 3.1** or **AMD FSR 4** under **Graphics > Resolution**. The launcher downloads AMD's
+signed SDK 2.4 Vulkan loader and upscaler next to `mkw.exe`. It checks the file digests in `tools/prepare/libs.tsv`
+and keeps libraries already installed. Wait for any download to finish and restart the game. FSR 4 requires the
+driver and provider to report an available 4.x upscaler on the active GPU.
+
+FSR 3.1 also works offline on compatible Windows GPUs that expose only CPU-visible device-local memory, including
+some integrated GPUs. Once the game selects such a device it uses the built-in FSR 3.1 shaders. The launcher can
+download the signed libraries before the game's device is known. AMD frame generation still uses its own DLL.
+
+On Linux x86_64, select the same option in the AppImage. FSR 3.1 is built into the runtime. For FSR 4 the AppImage
+includes the native [fsr4up-vk provider](https://github.com/auz466/fsr4up-vk/tree/bef010431d775de1d07e1145d387798ecf84c47b)
+as `lib/amd_fidelityfx_upscaler_vk.so`. The provider can use FP8 on RDNA 4 and INT8 on compatible GPUs, including
+RDNA 2/3 and Steam Deck, when the Vulkan driver exposes the features its network needs.
+Restart after selecting FSR 4. If the menu reports it unavailable, choose FSR 3.1.
 
 ## With everything off
 
@@ -65,9 +71,10 @@ place of that dispatch (or of the SMAA blend: DLAA), with:
   block keeps (rows 21-31) beside this frame's (`runtime/shaders/temporal/tmp_mv.comp`);
 - the tonemapped scene before SMAA as colour, the scene's D32 depth.
 
-DLSS and DLSS Frame Generation go through NGX, loaded from the NVIDIA driver at run time (no NVIDIA SDK in the build);
-FSR 3.1 through AMD's FidelityFX API DLLs on Windows (`runtime/third_party/ffx_sdk`, MIT headers) and on Linux through
-the SDK's upscaler built in (`vk_tmp_fsr3_sdk.cpp`, one context per split-screen view). Frame generation keeps the
+DLSS and DLSS Frame Generation go through NGX, loaded from the NVIDIA driver at run time. For FSR 3.1 the runtime
+uses the built-in Vulkan shaders on Linux and on Windows GPUs with only CPU-visible device-local memory. Other
+Windows GPUs use AMD's signed FidelityFX API DLLs. FSR 4 uses the native FidelityFX API provider for each platform.
+Frame generation keeps the
 port's presenter (`vk_framegen.c`): only the frame synthesis changes. Reflex: `vk_reflex.c` / `vk_latency.c`.
 
 The player's kart moves with the camera, so camera motion is wrong for it: near pixels in the kart's part of the screen

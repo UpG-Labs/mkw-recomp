@@ -361,8 +361,7 @@ static void engine_note(int state) {
 // The libraries the upscaler, the frame generation engine and RenHDrum picked now need (tools/prepare/libs.tsv's
 // features), fetched beside the program (on Linux into the game folder) when that pick changes
 // (ui/launcher/libs_fetch.cpp): players had to download and copy them by hand. DLSS only for an NVIDIA card, its
-// licence's condition. On Linux only DLSS and its frame generation: FSR 3.1 has no Linux library and RenHDrum
-// publishes no .so.
+// licence's condition. The Linux package supplies the AMD providers.
 static void libs_sync(void) {
     bool nv = g_gpu_n <= 0 || g_gpu_nvidia[gpu_index()];   // no list yet: the runtime still says when it cannot run
     const char *t = cfg_value("MKW_TEMPORAL"), *e = cfg_value("MKW_FG_ENGINE");
@@ -372,8 +371,12 @@ static void libs_sync(void) {
     if (nv && !strcmp(t, "dlss")) add("dlss");
     if (fg && nv && !strcmp(e, "dlss")) add("dlssg");
 #ifdef _WIN32
-    if (!strcmp(t, "fsr3")) add("fsr3");
-    if (fg && !strcmp(e, "fsr3")) add("fsr3,fsr3fg");
+    // Both upscalers share AMD's DLLs. Once the game has picked a device, an adapter with only
+    // CPU-visible device memory uses the built-in FSR 3.1 shaders and needs no upscale download.
+    bool fsr_fg = fg && !strcmp(e, "fsr3");
+    bool fsr3_dlls = !strcmp(t, "fsr3") && !vk_tmp_fsr3_uses_builtin();
+    if (fsr3_dlls || !strcmp(t, "fsr4") || fsr_fg) add("fsr3");
+    if (fsr_fg) add("fsr3fg");
     if (!strcmp(cfg_value("MKW_RENHDRUM"), "1")) add("renhdrum");
 #endif
     static char last[64];
@@ -441,14 +444,15 @@ static void tab_graphics(float scale) {
     opt_choice("MKW_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
     if (strcmp(cfg_value("MKW_UPSCALER"), "fsr")) opt_disable_next(UI_MENU_SHARPNESS_FSR_ONLY);   // FSR's own pass
     opt_slider("MKW_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
-    {   // DLSS or FSR 3.1 in the place of the game's upscale (gfx/vk/exec/vk_temporal.c): the engine live, the quality
-        // at the next start
-        static const char *const vals[] = {"off", "dlss", "fsr3"};
-        const char *names[3] = {menu_text(UI_MENU_PERF_OFF), "NVIDIA DLSS", "AMD FSR 3.1"};
-        opt_choice_list("MKW_TEMPORAL", UI_MENU_TEMPORAL, vals, names, 3, UI_MENU_TEMPORAL_DESC);
+    {   // Temporal upscaling in place of the game's upscale (gfx/vk/exec/vk_temporal.c).
+        static const char *const vals[] = {"off", "dlss", "fsr3", "fsr4"};
+        const char *names[] = {menu_text(UI_MENU_PERF_OFF), "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4"};
+        opt_choice_list("MKW_TEMPORAL", UI_MENU_TEMPORAL, vals, names, IM_ARRAYSIZE(vals), UI_MENU_TEMPORAL_DESC);
         libs_sync();
-        bool dlss = !strcmp(cfg_value("MKW_TEMPORAL"), "dlss");
-        libs_note(dlss ? "dlss" : "fsr3", names[dlss ? 1 : 2], vk_tmp_menu_state("MKW_TEMPORAL"));
+        const char *selected = cfg_value("MKW_TEMPORAL");
+        for (int i = 1; i < IM_ARRAYSIZE(vals); i++)
+            if (!strcmp(selected, vals[i]))
+                libs_note(i == 1 ? "dlss" : "fsr3", names[i], vk_tmp_menu_state("MKW_TEMPORAL"));
         static const char *const qv[] = {"native", "quality", "balanced", "performance", "ultra"};
         const char *qn[5] = {menu_text(UI_MENU_TQ_NATIVE), menu_text(UI_MENU_TQ_QUALITY), menu_text(UI_MENU_TQ_BALANCED),
                               menu_text(UI_MENU_TQ_PERFORMANCE), menu_text(UI_MENU_TQ_ULTRA)};
