@@ -74,6 +74,26 @@ int vk_tmp_engine(void) {
     return !strcmp(v, "dlss") ? VK_TMP_DLSS : !strcmp(v, "fsr3") ? VK_TMP_FSR3 : VK_TMP_OFF;
 }
 
+// The last upscaled frame's sizes, for the performance overlay: w | h << 16 | ow << 32 | oh << 48, its engine and when.
+static volatile uint64_t up_sizes, up_ns;
+static volatile int32_t up_engine;
+
+static void upscale_publish(int engine, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
+    uint64_t v = (uint64_t)(w & 0xffff) | (uint64_t)(h & 0xffff) << 16 | (uint64_t)(ow & 0xffff) << 32 |
+                 (uint64_t)(oh & 0xffff) << 48;
+    __atomic_store_n(&up_sizes, v, __ATOMIC_RELAXED);
+    __atomic_store_n(&up_engine, engine, __ATOMIC_RELAXED);
+    __atomic_store_n(&up_ns, plat_now_ns(), __ATOMIC_RELEASE);
+}
+
+int vk_tmp_upscale_sizes(uint32_t *w, uint32_t *h, uint32_t *ow, uint32_t *oh) {
+    uint64_t at = __atomic_load_n(&up_ns, __ATOMIC_ACQUIRE), v = __atomic_load_n(&up_sizes, __ATOMIC_RELAXED);
+    *w = (uint32_t)(v & 0xffff), *h = (uint32_t)(v >> 16 & 0xffff);
+    *ow = (uint32_t)(v >> 32 & 0xffff), *oh = (uint32_t)(v >> 48);
+    if (!at || plat_now_ns() - at > 500000000ull) return VK_TMP_OFF;   // menus, a pause: nothing upscaled
+    return __atomic_load_n(&up_engine, __ATOMIC_RELAXED);
+}
+
 int vk_tmp_scene_permille(void) {
     if (vk_tmp_engine() == VK_TMP_OFF) return 0;
     const char *q = cfg_value("MKW_TEMPORAL_QUALITY");
@@ -1575,6 +1595,7 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, int via_dr
         pic = R.casimg.img;
     }
     if (ok) {
+        upscale_publish(T.engine, w, h, ow, oh);
         barrier_all(cb);
         VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)uw, (int32_t)uh, 1}},
                           {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)ow, (int32_t)oh, 1}}};

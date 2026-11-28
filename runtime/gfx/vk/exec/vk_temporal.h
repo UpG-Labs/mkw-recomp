@@ -15,6 +15,10 @@ int vk_tmp_engine(void);   // the engine the setting asks for now (VK_TMP_*)
 // 0 when MKW_TEMPORAL is off (romfs_res.c reads it to write the game's 3D resolution).
 int vk_tmp_scene_permille(void);
 int vk_tmp_engine_usable(void);   // before the device: the engine asked for can come up here (romfs_res.c)
+// The last frame the upscaler made: its engine (VK_TMP_*; VK_TMP_OFF when none ran in the last half second), the 3D
+// size it took (w x h, with the game's dynamic resolution) and the picture it gave (ow x oh). Any thread (the
+// performance overlay).
+int vk_tmp_upscale_sizes(uint32_t *w, uint32_t *h, uint32_t *ow, uint32_t *oh);
 
 // Device creation (vk_device.c): what NGX needs, added to the lists; after the device exists, NGX and FFX come up.
 void vk_tmp_instance_exts(const char **ext, uint32_t *n, uint32_t max);
