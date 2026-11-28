@@ -45,7 +45,7 @@ void vk_queue_lock(void);
 void vk_queue_unlock(void);
 extern const char rt_port_version[];
 int rt_game_version(void);
-int vk_tmp_upscale_sizes(uint32_t *w, uint32_t *h, uint32_t *ow, uint32_t *oh, char *preset);   // gfx/vk/exec/vk_temporal.h
+int vk_tmp_upscale_sizes(uint32_t *w, uint32_t *h, uint32_t *ow, uint32_t *oh, char *preset, int *dflt);   // gfx/vk/exec/vk_temporal.h
 }
 
 // ---- open state, any thread
@@ -512,11 +512,12 @@ static void perf_picture(const MenuTarget *t, const ImVec4 &c) {
     enum { N = 6 };
     char v[N][64];
     uint32_t uw, uh, uow, uoh;
-    char preset, engine[16];
-    int up = vk_tmp_upscale_sizes(&uw, &uh, &uow, &uoh, &preset);
+    char preset, engine[32];
+    int dflt = 0;
+    int up = vk_tmp_upscale_sizes(&uw, &uh, &uow, &uoh, &preset, &dflt);
     int n = up ? N : N - 1;
-    // DLSS with the model in use (MKW_DLSS_PRESET: "DLSS M"), bare at NVIDIA's default
-    if (up == 1 && preset) snprintf(engine, sizeof engine, "DLSS %c", preset);
+    // DLSS with its model: "DLSS M" as set, "DLSS K (default)" for NVIDIA's default (the model its SDK names for the mode)
+    if (up == 1 && preset) snprintf(engine, sizeof engine, dflt ? "DLSS %c (%s)" : "DLSS %c", preset, menu_text(UI_MENU_OV_DEFAULT));
     else snprintf(engine, sizeof engine, "%s", up == 1 ? "DLSS" : "FSR 3.1");
     if (up) snprintf(v[5], sizeof v[5], menu_text(UI_MENU_OV_FMT_UPSCALE), engine, uw, uh, uow, uoh);
     snprintf(v[0], sizeof v[0], menu_text(UI_MENU_OV_FMT_SIZE), t->width, t->height);
@@ -615,7 +616,7 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         static int at, seen;
         uint32_t uw, uh, uow, uoh;
         char preset;
-        if (vk_tmp_upscale_sizes(&uw, &uh, &uow, &uoh, &preset) && uoh) {
+        if (vk_tmp_upscale_sizes(&uw, &uh, &uow, &uoh, &preset, nullptr) && uoh) {
             pct[at] = 100.f * (float)uh / (float)uoh, at = (at + 1) % PERF_HISTORY;
             if (seen < PERF_HISTORY) seen++;
         } else {

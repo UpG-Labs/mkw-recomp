@@ -2068,6 +2068,10 @@ msgctxt "UI_MENU_OV_FMT_3D_PCT"
 msgid "3D %.0f%%"
 msgstr ""
 
+msgctxt "UI_MENU_OV_DEFAULT"
+msgid "default"
+msgstr ""
+
 msgctxt "UI_LAUNCH_SUBTITLE"
 msgid "Static recompilation for PC"
 msgstr ""
