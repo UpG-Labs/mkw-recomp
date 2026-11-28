@@ -18,7 +18,8 @@ int vk_tmp_engine_usable(void);   // before the device: the engine asked for can
 // The last frame the upscaler made: its engine (VK_TMP_*; VK_TMP_OFF when none ran in the last half second), the 3D
 // size it took (w x h, with the game's dynamic resolution) and the picture it gave (ow x oh). Any thread (the
 // performance overlay).
-int vk_tmp_upscale_sizes(uint32_t *w, uint32_t *h, uint32_t *ow, uint32_t *oh);
+// *preset: DLSS's model letter in use ('J'...), 0 for NVIDIA's default or FSR 3.1.
+int vk_tmp_upscale_sizes(uint32_t *w, uint32_t *h, uint32_t *ow, uint32_t *oh, char *preset);
 
 // Device creation (vk_device.c): what NGX needs, added to the lists; after the device exists, NGX and FFX come up.
 void vk_tmp_instance_exts(const char **ext, uint32_t *n, uint32_t max);
