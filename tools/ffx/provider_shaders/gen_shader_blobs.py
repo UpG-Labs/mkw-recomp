@@ -20,6 +20,8 @@ import argparse
 import re
 
 
+DISPLAY_MV_PASS = "ffx_frameinterpolation_reconstruct_and_dilate_pass"
+
 SHIFT_SRV_TEXTURE = 0
 SHIFT_UAV = 64
 SHIFT_CB = 128
@@ -205,7 +207,7 @@ def emit_shader(
 ) -> str:
     prefix = spv_path.stem.replace("-", "_") + symbol_suffix
     data = spv_path.read_bytes()
-    lines.append(f"static const uint8_t {prefix}_data[] = {{")
+    lines.append(f"alignas(uint32_t) static const uint8_t {prefix}_data[] = {{")
     for offset in range(0, len(data), 16):
         chunk = data[offset : offset + 16]
         lines.append("    " + ", ".join(f"0x{byte:02x}" for byte in chunk) + ",")
@@ -247,9 +249,11 @@ def emit_lookup(
     enum_type: str,
     entries: dict[str, str],
     infos: dict[str, str],
+    display_mv_info: str | None = None,
 ) -> None:
     lines.append(f'extern "C" FfxErrorCode {function_name}(')
-    lines.append(f"    {enum_type} passId, uint32_t, FfxShaderBlob* outBlob)")
+    options = "uint32_t permutationOptions" if display_mv_info else "uint32_t"
+    lines.append(f"    {enum_type} passId, {options}, FfxShaderBlob* outBlob)")
     lines.append("{")
     lines.append("    if (outBlob == nullptr) {")
     lines.append("        return FFX_ERROR_INVALID_ARGUMENT;")
@@ -257,6 +261,12 @@ def emit_lookup(
     lines.append("    switch (passId) {")
     for stem, enum_value in entries.items():
         lines.append(f"    case {enum_value}:")
+        if stem == DISPLAY_MV_PASS and display_mv_info:
+            # SDK FRAMEINTERPOLATION_SHADER_PERMUTATION_LOW_RES_MOTION_VECTORS (bit 0).
+            lines.append("        if (!(permutationOptions & 1u)) {")
+            lines.append(f"            *outBlob = POPULATE_SHADER_BLOB_FFX({display_mv_info}, 0);")
+            lines.append("            return FFX_OK;")
+            lines.append("        }")
         lines.append(f"        *outBlob = POPULATE_SHADER_BLOB_FFX({infos[stem]}, 0);")
         lines.append("        return FFX_OK;")
     lines.append("    default:")
@@ -306,6 +316,7 @@ def main() -> int:
         required=True,
         help="directory containing the seven HDR optical-flow SPIR-V blobs",
     )
+    parser.add_argument("--display-mv-spv", type=Path, help="reconstruct/dilate variant for display-size motion vectors")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
@@ -386,12 +397,20 @@ def main() -> int:
         )
         lines.append("")
 
+    display_mv_info = None
+    if args.display_mv_spv:
+        path = args.display_mv_spv
+        resources = parse_disassembly(path.with_suffix(".spv.spvasm"), reject_magic=True)
+        display_mv_info = emit_shader(lines, path, resources, symbol_suffix="_display_mv")
+        lines.append("")
+
     emit_lookup(
         lines,
         "frameInterpolationGetPermutationBlobByIndex",
         "FfxFrameInterpolationPass",
         FI_FILES,
         infos,
+        display_mv_info,
     )
     emit_opticalflow_lookup(lines, OF_FILES, infos, hdr_infos)
     lines.extend(
@@ -411,7 +430,7 @@ def main() -> int:
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    print(f"Generated {args.output} with {len(infos) + len(hdr_infos)} real shader blobs")
+    print(f"Generated {args.output} with {len(infos) + len(hdr_infos) + bool(display_mv_info)} real shader blobs")
     return 0
 
 

@@ -1,7 +1,7 @@
 # tools/ffx
 
-`builder/build.py` builds the production StillTie correction as one game-field SPIR-V
-shader for the official FidelityFX provider. It starts from pinned MIT
+`builder/build.py` builds the StillTie correction as one game-field SPIR-V
+shader for the signed Windows FidelityFX provider. It starts from pinned MIT
 FidelityFX SDK commit `7539ae8b6568ad29ed78a753404351daf3b5cca7`, applies
 [`patches/fsr3-1-6-vulkan.patch`](patches/fsr3-1-6-vulkan.patch), compiles with
 pinned DXC 1.9.2609.5, and runs `spirv-val`.
@@ -10,8 +10,8 @@ pinned DXC 1.9.2609.5, and runs `spirv-val`.
 |---|---|
 | [builder/](builder/README.md) | `build.py`: the production shader, and with `--provider` the diagnostic provider |
 | [patches/](patches/README.md) | The tracked changes to the pinned SDK |
-| [provider/](provider/README.md) | The optional diagnostic provider's CMake and API glue |
-| [provider_shaders/](provider_shaders/README.md) | The diagnostic provider's shader compiler and lookup generator |
+| [provider/](provider/README.md) | CMake and API glue for the Linux frame-generation provider and the Windows diagnostic DLL |
+| [provider_shaders/](provider_shaders/README.md) | Shader compilers and lookup generator for the frame-generation providers |
 
 The production shader uses the official provider layout:
 
@@ -55,7 +55,7 @@ The source ZIP contains the pinned sparse SDK tree after applying the tracked
 patch, plus this builder. It is a reproducibility aid; the SDK is MIT licensed,
 not a copyleft source-distribution requirement.
 
-The full diagnostic provider remains available explicitly:
+The Windows diagnostic provider can be built with:
 
 ```powershell
 uv run tools/ffx/builder/build.py --provider
@@ -65,6 +65,10 @@ That mode compiles all 25 SDR/HDR frame-interpolation and optical-flow shaders
 and writes the diagnostic `mkw_fsr_fg_vk.dll`. The runtime selects it through
 `MKW_FFX_FG_LIBRARY`; it is not a drop-in replacement for
 `amd_fidelityfx_loader_vk.dll`.
+
+The Linux x86_64 release builds AMD's frame interpolation and optical flow from source for
+`lib/amd_fidelityfx_framegeneration_vk.so`. It includes the patched game-vector shader and
+works with any active temporal upscaler. [Linux build tools](../build/README.md)
 
 All generated work stays below `build/`. The builder rejects unrelated SDK
 changes, pins both downloaded archives by SHA-256, and never writes into the

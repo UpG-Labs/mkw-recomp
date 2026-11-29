@@ -42,10 +42,11 @@ typedef enum {
     UI_MENU_LOW_LATENCY, UI_MENU_LOW_LATENCY_DESC,
     UI_MENU_POWER_PROFILE, UI_MENU_POWER_PROFILE_DESC,
     UI_MENU_FG_ENGINE, UI_MENU_FG_ENGINE_DESC,   // values: the port's own, DLSS Frame Generation, FSR 3.1
+    UI_MENU_FG_UNAVAILABLE, UI_MENU_FG_NEEDS_UPSCALING,   // the port's own engine generates the frames
     UI_MENU_REFLEX, UI_MENU_REFLEX_DESC,         // values: off, on, on + boost
     UI_MENU_REFLEX_BOOST,
     UI_MENU_TEMPORAL, UI_MENU_TEMPORAL_DESC,     // values: off (the game's own), DLSS, FSR 3.1, FSR 4
-    UI_MENU_NOT_AVAILABLE,                       // note under the upscaler, frame generation engine and Reflex rows
+    UI_MENU_NOT_AVAILABLE,                       // note under the upscaler and Reflex rows
     UI_MENU_VRAM_FULL,                           // note under the internal resolution: the GPU's memory is full
     UI_MENU_LIB_FETCHING,                        // the same rows while their library downloads: %s name, %d percent
     UI_MENU_LIB_FAILED,                          // the download failed: %s name, %s libs.py's message

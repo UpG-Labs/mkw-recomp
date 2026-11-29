@@ -40,6 +40,7 @@ SDK_PATHS = (
     "Kits/FidelityFX/api/internal",
     "Kits/FidelityFX/backend/vk",
     "Kits/FidelityFX/framegeneration/include",
+    "Kits/FidelityFX/framegeneration/internal",
     "Kits/FidelityFX/framegeneration/fsr3/include",
     "Kits/FidelityFX/framegeneration/fsr3/internal",
     "Kits/FidelityFX/upscalers/fsr3/include",

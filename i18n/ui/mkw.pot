@@ -553,6 +553,14 @@ msgid ""
 "upscaling on."
 msgstr ""
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr ""
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr ""
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr ""

@@ -1,0 +1,214 @@
+diff --git a/Kits/FidelityFX/api/include/ffx_api.h b/Kits/FidelityFX/api/include/ffx_api.h
+index d351c16..8ba6f6a 100644
+--- a/Kits/FidelityFX/api/include/ffx_api.h
++++ b/Kits/FidelityFX/api/include/ffx_api.h
+@@ -26,7 +26,7 @@
+ extern "C" {
+ #endif  // #if defined(__cplusplus)
+
+-#define FFX_API_ENTRY __declspec(dllexport)
++#define FFX_API_ENTRY __attribute__((visibility("default")))
+
+ #include <stdint.h>
+
+diff --git a/Kits/FidelityFX/api/internal/ffx_api.cpp b/Kits/FidelityFX/api/internal/ffx_api.cpp
+index bfe9e72..97b1456 100644
+--- a/Kits/FidelityFX/api/internal/ffx_api.cpp
++++ b/Kits/FidelityFX/api/internal/ffx_api.cpp
+@@ -48,16 +48,10 @@ FFX_API_ENTRY ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateCon
+     *context = nullptr;
+
+     Allocator alloc{memCb};
+-    std::optional<ffxProviderExternal> extProviderSlot;
++    ProviderSlot extProviderSlot = nullptr;
+     ffxProvider* provider = GetProvider(desc->type, GetVersionOverride(desc), GetDevice(desc), extProviderSlot);
+     VERIFY(provider != nullptr, FFX_API_RETURN_NO_PROVIDER);
+
+-    if (extProviderSlot && &*extProviderSlot == provider)
+-    {
+-        // external provider was selected, need to move to heap allocation.
+-        provider = alloc.construct<ffxProviderExternal>(std::move(*extProviderSlot));
+-    }
+-
+     auto retCode = provider->CreateContext(context, desc, alloc);
+     if (retCode != FFX_API_RETURN_OK && provider->GetRefCount() == 0)
+     {
+@@ -117,7 +111,7 @@ FFX_API_ENTRY ffxReturnCode_t ffxQuery(ffxContext* context, ffxQueryDescHeader*
+     VERIFY(header != nullptr, FFX_API_RETURN_ERROR_PARAMETER);
+
+     ffxReturnCode_t retCode;
+-    std::optional<ffxProviderExternal> extProviderSlot;
++    ProviderSlot extProviderSlot = nullptr;
+     if (context == nullptr)
+     {
+         if (auto desc = ffx::DynamicCast<ffxQueryDescGetVersions>(header))
+diff --git a/Kits/FidelityFX/api/internal/ffx_internal_types.h b/Kits/FidelityFX/api/internal/ffx_internal_types.h
+index cc05e6a..9a49f64 100644
+--- a/Kits/FidelityFX/api/internal/ffx_internal_types.h
++++ b/Kits/FidelityFX/api/internal/ffx_internal_types.h
+@@ -79,7 +79,7 @@
+ #define FFX_API __declspec(dllexport)
+ #endif // #if defined (FFX_GCC)
+
+-#define FFX_SDK_DEFAULT_CONTEXT_SIZE (1024 * 128)
++#define FFX_SDK_DEFAULT_CONTEXT_SIZE (1024 * 256)
+
+ /// Maximum supported number of simultaneously bound SRVs.
+ ///
+diff --git a/Kits/FidelityFX/api/internal/ffx_provider.h b/Kits/FidelityFX/api/internal/ffx_provider.h
+index ae250b5..7068135 100644
+--- a/Kits/FidelityFX/api/internal/ffx_provider.h
++++ b/Kits/FidelityFX/api/internal/ffx_provider.h
+@@ -93,6 +93,17 @@ inline ffxProvider* GetAssociatedProvider(ffxContext context)
+     return reinterpret_cast<InternalContextHeader*>(context)->provider;
+ }
+
++#ifdef __linux__
++// Linux ships the one open FSR 3.1 provider. AMD's Windows driver-provider registry
++// is not part of the public SDK.
++using ProviderSlot = std::nullptr_t;
++ffxProvider* GetProvider(ffxStructType_t, uint64_t, void*, ProviderSlot);
++uint64_t GetProviderVersions(ffxStructType_t, void*, uint64_t, uint64_t*, const char**, ProviderSlot);
++inline uint64_t GetProviderCount(ffxStructType_t type, void* device, ProviderSlot slot)
++{
++    return GetProviderVersions(type, device, UINT64_MAX, nullptr, nullptr, slot);
++}
++#else
+ ffxProvider* GetProvider(ffxStructType_t descType, uint64_t overrideId, void* device, std::optional<ffxProviderExternal>& extProviderSlot);
+
+ inline ffxProvider* GetProvider(ffxStructType_t descType, uint64_t overrideId, void* device, std::optional<ffxProviderExternal>& extProviderSlot, std::span<ffxProvider* const> providers)
+@@ -290,3 +301,4 @@ inline uint64_t GetProviderCount(ffxStructType_t descType, void* device, std::op
+ {
+     return GetProviderVersions(descType, device, UINT64_MAX, nullptr, nullptr, extProviderSlot);
+ }
++#endif
+diff --git a/Kits/FidelityFX/backend/vk/ffx_vk.cpp b/Kits/FidelityFX/backend/vk/ffx_vk.cpp
+index f23ef6e..cc33d84 100644
+--- a/Kits/FidelityFX/backend/vk/ffx_vk.cpp
++++ b/Kits/FidelityFX/backend/vk/ffx_vk.cpp
+@@ -378,7 +378,7 @@ FfxApiResource ffxGetResourceVK(void* vkResource,
+     resource.state = state;
+     resource.description = ffxResDescription;
+
+-    UNREFERENCED_PARAMETER(ffxResName);
++    FFX_UNUSED(ffxResName);
+
+     return resource;
+ }
+@@ -390,25 +390,24 @@ uint32_t findMemoryTypeIndex(VkPhysicalDevice physicalDevice, VkMemoryRequiremen
+     VkPhysicalDeviceMemoryProperties memProperties;
+     vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
+
+-    uint32_t bestCandidate = UINT32_MAX;
+-
+-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
+-        if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & requestedProperties)) {
+-
+-            // if just device-local memory is requested, make sure this is the invisible heap to prevent over-subscribing the local heap
+-            if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+-                continue;
+-
+-            bestCandidate = i;
+-            outProperties = memProperties.memoryTypes[i].propertyFlags;
+-
+-            // if host-visible memory is requested, check for host coherency as well and if available, return immediately
+-            if ((requestedProperties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+-                return bestCandidate;
++    // Prefer ordinary VRAM on discrete devices and allow host-visible VRAM on UMA.
++    // Protected and AMD coherent memory types need device features MKW does not enable.
++    uint32_t best = UINT32_MAX;
++    for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
++        const auto flags = memProperties.memoryTypes[i].propertyFlags;
++        if (!(memRequirements.memoryTypeBits & (1u << i)) || (flags & requestedProperties) != requestedProperties ||
++            (flags & (VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD |
++                      VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD)))
++            continue;
++        if (best == UINT32_MAX) best = i;
++        if ((requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ||
++            ((requestedProperties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
++            best = i;
++            break;
+         }
+     }
+-
+-    return bestCandidate;
++    if (best != UINT32_MAX) outProperties = memProperties.memoryTypes[best].propertyFlags;
++    return best;
+ }
+
+ VkBufferUsageFlags ffxGetVKBufferUsageFlagsFromResourceUsage(FfxApiResourceUsage flags)
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp
+index 4566824..9a5dded 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp
+@@ -31,7 +31,7 @@
+ #ifdef __clang__
+ #pragma clang diagnostic ignored "-Wunused-function"
+ #pragma clang diagnostic ignored "-Wsign-compare"
+-#pragma clang diagnostic ignored "-Wno-narrowing"
++#pragma clang diagnostic ignored "-Wc++11-narrowing"
+ #endif
+
+ #ifdef _MSC_VER
+@@ -138,7 +138,7 @@ typedef union FrameInterpolationSecondaryUnion
+ // Lanczos
+ static float lanczos2(float value)
+ {
+-    return abs(value) < FFX_EPSILON ? 1.f : (sinf(FFX_PI * value) / (FFX_PI * value)) * (sinf(0.5f * FFX_PI * value) / (0.5f * FFX_PI * value));
++    return std::abs(value) < FFX_EPSILON ? 1.f : (sinf(FFX_PI * value) / (FFX_PI * value)) * (sinf(0.5f * FFX_PI * value) / (0.5f * FFX_PI * value));
+ }
+
+ // Calculate halton number for index and base.
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_opticalflow.cpp b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_opticalflow.cpp
+index 837af0d..e496720 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_opticalflow.cpp
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_opticalflow.cpp
+@@ -29,7 +29,7 @@
+ #ifdef __clang__
+ #pragma clang diagnostic ignored "-Wunused-function"
+ #pragma clang diagnostic ignored "-Wsign-compare"
+-#pragma clang diagnostic ignored "-Wno-narrowing"
++#pragma clang diagnostic ignored "-Wc++11-narrowing"
+ #endif
+
+ #ifdef _MSC_VER
+diff --git a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp
+index 5df09b9..b503022 100644
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp
+@@ -84,7 +84,7 @@ struct InternalFgContext
+ #define MAKE_VERSION_STRING(major, minor, patch) STRINGIFY major "." STRINGIFY minor "." STRINGIFY patch
+
+ ffxProvider_Fsr3FrameGeneration::ffxProvider_Fsr3FrameGeneration() :
+-    ffxProvider(0xF600'0000ui64 << 32u | (FFX_SDK_MAKE_VERSION(FFX_FRAMEINTERPOLATION_VERSION_MAJOR, FFX_FRAMEINTERPOLATION_VERSION_MINOR, FFX_FRAMEINTERPOLATION_VERSION_PATCH) & 0xFFFF'FFFF),
++    ffxProvider(0xF600'0000ULL << 32u | (FFX_SDK_MAKE_VERSION(FFX_FRAMEINTERPOLATION_VERSION_MAJOR, FFX_FRAMEINTERPOLATION_VERSION_MINOR, FFX_FRAMEINTERPOLATION_VERSION_PATCH) & 0xFFFF'FFFF),
+         FFX_API_EFFECT_ID_FRAMEGENERATION,
+         MAKE_VERSION_STRING(FFX_FRAMEINTERPOLATION_VERSION_MAJOR, FFX_FRAMEINTERPOLATION_VERSION_MINOR, FFX_FRAMEINTERPOLATION_VERSION_PATCH))
+ {
+@@ -156,7 +156,7 @@ ffxReturnCode_t ffxProvider_Fsr3FrameGeneration::CreateContext(ffxContext* conte
+             for (FfxUInt32 i = 0; i < 2; i++)
+             {
+                 FfxCreateResourceDescription dilD = fiResourceDescs.dilatedDepth;
+-                swprintf(Name, 255, L"%s%d", fiResourceDescs.dilatedDepth.name, i);
++                swprintf(Name, 255, L"%ls%d", fiResourceDescs.dilatedDepth.name, i);
+                 dilD.name = Name;
+                 TRY2(internal_context->backendInterfaceShared.fpCreateResource(
+                     &internal_context->backendInterfaceShared,
+@@ -165,7 +165,7 @@ ffxReturnCode_t ffxProvider_Fsr3FrameGeneration::CreateContext(ffxContext* conte
+                     &internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_DILATED_DEPTH_0 + (i * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT)]));
+
+                 FfxCreateResourceDescription dilMVs = fiResourceDescs.dilatedMotionVectors;
+-                swprintf(Name, 255, L"%s%d", fiResourceDescs.dilatedMotionVectors.name, i);
++                swprintf(Name, 255, L"%ls%d", fiResourceDescs.dilatedMotionVectors.name, i);
+                 dilMVs.name = Name;
+                 TRY2(internal_context->backendInterfaceShared.fpCreateResource(
+                     &internal_context->backendInterfaceShared,
+@@ -174,7 +174,7 @@ ffxReturnCode_t ffxProvider_Fsr3FrameGeneration::CreateContext(ffxContext* conte
+                     &internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_DILATED_MOTION_VECTORS_0 + (i * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT)]));
+
+                 FfxCreateResourceDescription recND = fiResourceDescs.reconstructedPrevNearestDepth;
+-                swprintf(Name, 255, L"%s%d", fiResourceDescs.reconstructedPrevNearestDepth.name, i);
++                swprintf(Name, 255, L"%ls%d", fiResourceDescs.reconstructedPrevNearestDepth.name, i);
+                 recND.name = Name;
+                 TRY2(internal_context->backendInterfaceShared.fpCreateResource(
+                     &internal_context->backendInterfaceShared,

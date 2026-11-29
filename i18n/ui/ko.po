@@ -586,6 +586,14 @@ msgstr ""
 "게임 프레임 사이의 프레임을 무엇으로 만들지 정합니다. 포트 자체 방식은 어디서나 작동합니다. NVIDIA DLSS 프레임 생성(RTX 40, 50)과 AMD FSR 3.1은 "
 "장면의 깊이와 움직임을 사용하며, DLSS 또는 FSR AI 업스케일링을 켜야 합니다."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "이 방식은 사용할 수 없습니다. MKW Recomp가 프레임을 생성합니다."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "이 방식에는 AI 업스케일링이 필요합니다. 활성화될 때까지 MKW Recomp가 프레임을 생성합니다."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

@@ -1010,10 +1010,10 @@ int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "--unpack")) return pack_unpack_main(argc - 2, argv + 2);
     // --verify PACKAGE: every file of a packed dump read back and its .zs files decompressed (sdk/fs/pack_verify.c)
     if (argc >= 2 && !strcmp(argv[1], "--verify")) return pack_verify_main(argc - 2, argv + 2);
-    // The release can exercise the upscaler before setup: its synthetic inputs do not need the guest address space.
-    if (argc == 2 && !strcmp(argv[1], "--probe-fsr-upscale")) {
+    // Both FidelityFX probes use synthetic Vulkan resources and can run from a release before game setup.
+    if (argc == 2 && (!strcmp(argv[1], "--probe-fsr-upscale") || !strcmp(argv[1], "--probe-fsr-fg"))) {
         cfg_init();
-        return probe_fsr_upscale();
+        return !strcmp(argv[1], "--probe-fsr-fg") ? probe_fsr_fg() : probe_fsr_upscale();
     }
     if (want_launcher(argc, argv)) return run_launcher(argc, argv);
     wait_restarted_from();   // before the address space, the profile's lock and the GPU are claimed

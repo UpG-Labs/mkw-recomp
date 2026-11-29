@@ -111,8 +111,9 @@ Beyond the console, all optional and off (or at the console's value) by default:
 - **Temporal upscaling**. Choose NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4 under Graphics > Resolution. FSR 4 needs a
   compatible GPU and driver. Windows downloads the vendor libraries on demand and includes a built-in FSR 3.1 path
   for compatible integrated GPUs. The Linux x86_64 AppImage includes both FSR upscalers. DLSS supports DLAA at full resolution. [Upscaling and NVIDIA Reflex settings](docs/project/upscaling.md).
-- **Frame generation**: frames made between the game's (30 fps shown at 60, or 240), by our own engine, DLSS or
-  FSR 3.1. Smoother, not faster; fast motion and the minimap can smear.
+- **Frame generation**. MKW Recomp, NVIDIA DLSS or AMD FSR 3.1 can generate frames between the game's own frames.
+  AMD FSR 3.1 can display 30 game frames at 60 fps on Windows and Linux. To pair it with FSR 4, select AMD FSR 4
+  under **AI upscaling** and AMD FSR 3.1 under **Frame generation by**. Fast motion and the minimap can smear.
 - **Frame rate**: 20 and 15 fps besides 60 and 30; Automatic drops to them when frames take too long, so a slow GPU
   keeps the race at real speed. **Low latency** (on by default) starts each frame as late as the GPU allows.
 - **Graphics**: texture filtering and quality, detail distance, shadow quality.
@@ -238,7 +239,8 @@ what was taken (code from MIT projects only; from GPL projects, ideas only):
 
 This product uses **NVIDIA DLSS** (Super Resolution and Frame Generation, NVIDIA DLSS SDK, © NVIDIA Corporation),
 **AMD FidelityFX Super Resolution 3.1 and 4** (© Advanced Micro Devices, MIT) and **RenHDrum** (MIT) for HD vibration.
-The Windows settings download these libraries on demand. The Linux x86_64 AppImage includes the native FSR upscalers.
+The Windows settings download the vendor libraries on demand. The Linux x86_64 AppImage includes the native FSR
+upscalers and a separate FSR 3.1 frame-generation provider.
 NVIDIA, NVIDIA RTX and DLSS are trademarks of NVIDIA Corporation. This project is not sponsored or endorsed by NVIDIA
 or AMD. Their notices and licenses are in the package's `licenses/` folder
 ([tools/build/THIRD_PARTY_NOTICES.txt](tools/build/THIRD_PARTY_NOTICES.txt)).

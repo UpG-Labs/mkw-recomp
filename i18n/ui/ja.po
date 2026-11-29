@@ -573,6 +573,14 @@ msgstr ""
 "ゲームのフレームの間のフレームを作る方式です。移植版独自の方式はどの環境でも動きます。NVIDIA DLSS フレーム生成（RTX 40・50）と AMD FSR 3.1 "
 "はシーンの深度と動きを使い、DLSS または FSR のAIアップスケーリングをONにする必要があります。"
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "この方式は利用できません。MKW Recomp がフレームを生成します。"
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "この方式には AIアップスケーリングが必要です。有効になるまで MKW Recomp がフレームを生成します。"
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

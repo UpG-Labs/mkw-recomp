@@ -627,6 +627,14 @@ msgstr ""
 "Generation (RTX 40 en 50) en AMD FSR 3.1 gebruiken de diepte en beweging van de scène en hebben "
 "AI-upscaling met DLSS of FSR nodig."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "Deze methode is niet beschikbaar. MKW Recomp genereert de frames."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "Deze methode vereist AI-upscaling. MKW Recomp genereert de frames totdat AI-upscaling actief is."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

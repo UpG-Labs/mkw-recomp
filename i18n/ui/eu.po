@@ -630,6 +630,14 @@ msgstr ""
 "DLSS Frame Generation-ek (RTX 40 eta 50) eta AMD FSR 3.1-ek eszenaren sakonera eta mugimendua "
 "erabiltzen dituzte, eta DLSS edo FSR AA bidezko eskalatzea piztuta behar dute."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "Motor hau ez dago erabilgarri. MKW Recomp-ek sortzen ditu fotogramak."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "Motor honek AA bidezko eskalatzea behar du. Hura aktibatu arte, MKW Recomp-ek sortzen ditu fotogramak."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

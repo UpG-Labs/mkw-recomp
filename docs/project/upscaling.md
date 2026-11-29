@@ -13,7 +13,7 @@ requires a restart and when the selected GPU or driver cannot run an option.
 | `cas` | `off`, `on` | AMD's contrast adaptive sharpening (CAS) of the race after DLSS, DLAA or FSR, before the HUD. Needs `temporal` on. Live |
 | `cas_sharpness` | `0`..`100` | CAS's strength. Live |
 | `framegen` | `off`, `auto`, `2`, `3`, `4`, `120` | Frames shown per game frame, or a 120 fps display target. The target and Auto respect the display, swapchain and selected engine's limit |
-| `fg_engine` | `flow`, `dlss`, `fsr3` | Who makes those frames: the port's optical flow, DLSS Frame Generation (RTX 40/50; `nvngx_dlssg.dll`; up to 4x on RTX 50) or Windows FSR 3.1 frame generation (one generated frame, 2x; `amd_fidelityfx_framegeneration_vk.dll`). DLSS-G and FSR FG need `temporal` on: they use its depth and motion vectors. Live, but DLSS-G at the next start when the game started without DLSS |
+| `fg_engine` | `flow`, `dlss`, `fsr3` | Selects MKW Recomp's optical flow, DLSS Frame Generation (RTX 40/50, up to 4x on RTX 50) or AMD FSR 3.1 frame generation (2x on Windows and Linux). The NVIDIA and AMD engines use depth and motion vectors from the active temporal upscaler. DLSS-G requires a restart if the game started without DLSS |
 | `reflex` | `off`, `on`, `boost` | NVIDIA Reflex through `VK_NV_low_latency2`. Live once the game started with it on; from off, at the next start |
 
 On Linux, DLSS needs NVIDIA's proprietary driver (its `libnvidia-ngx.so.1`) and the DLSS model,
@@ -46,10 +46,31 @@ as `lib/amd_fidelityfx_upscaler_vk.so`. The provider can use FP8 on RDNA 4 and I
 RDNA 2/3 and Steam Deck, when the Vulkan driver exposes the features its network needs.
 Restart after selecting FSR 4. If the menu reports it unavailable, choose FSR 3.1.
 
+## AMD FSR 3.1 frame generation
+
+1. In **Graphics > Resolution**, choose an available **AI upscaling** engine. AMD FSR 3.1 frame generation works
+   with FSR 3.1, FSR 4 or DLSS upscaling. Restart after changing the upscaler so the game renders at the selected resolution.
+2. In **Graphics > Performance**, set **Frame generation** to **2x** and **Frame generation by** to **AMD FSR 3.1**.
+   The Linux x86_64 AppImage includes `lib/amd_fidelityfx_framegeneration_vk.so`, built from AMD's FSR 3.1.6
+   frame-interpolation and optical-flow source. On Windows the settings download `amd_fidelityfx_framegeneration_vk.dll`.
+   Restart once any requested Windows downloads finish.
+3. Drive in a race with **Performance overlay** set to **FPS**. At a game frame rate of 30, `30/60 fps` means the
+   game rendered 30 frames and the port presented 60 in one second. To confirm which engine made them, look in
+   `logs/mkw.log` in the game folder for `vk: frame generation by FSR 3.1`.
+
+When an AMD evaluation produces no frame, MKW Recomp's optical flow can fill the gap. The log then reports
+`FSR 3.1 made no frame; the native flow falls back to` followed by the fallback multiplier. The game presents its
+own frames during movies and some menus. **MKW Recomp** can also be selected directly and works with AI upscaling off.
+
+On Linux you can switch to AMD frame generation during a race once a temporal upscaler is running. Its Vulkan
+shaders require linear compute derivatives (`VK_KHR_compute_shader_derivatives`), subgroup arithmetic and quad
+operations, extended storage image formats with formatless writes, and 256-thread compute workgroups.
+
 ## With everything off
 
-Nothing of this changes the game: the device is made with the same extensions and one queue, the game's tick is the
-console's 60 Hz, and NGX is not loaded. What frame generation needs is taken only when it is asked for:
+The game uses its original rendering and 60 Hz tick. Linux enables the driver's linear compute derivatives at
+device creation so AMD frame generation can be selected later. Frame generation uses an additional queue when it
+is requested at startup and the device offers one.
 
 | Switch | Unset | What it does |
 |---|---|---|
@@ -74,8 +95,8 @@ place of that dispatch (or of the SMAA blend: DLAA), with:
 DLSS and DLSS Frame Generation go through NGX, loaded from the NVIDIA driver at run time. For FSR 3.1 the runtime
 uses the built-in Vulkan shaders on Linux and on Windows GPUs with only CPU-visible device-local memory. Other
 Windows GPUs use AMD's signed FidelityFX API DLLs. FSR 4 uses the native FidelityFX API provider for each platform.
-Frame generation keeps the
-port's presenter (`vk_framegen.c`): only the frame synthesis changes. Reflex: `vk_reflex.c` / `vk_latency.c`.
+Frame generation uses the port's presenter (`vk_framegen.c`) with the selected frame synthesis engine.
+Reflex uses `vk_reflex.c` and `vk_latency.c`.
 
 The player's kart moves with the camera, so camera motion is wrong for it: near pixels in the kart's part of the screen
 that match the last frame's picture better standing still than moved with the camera get no motion (a circle around
@@ -111,10 +132,11 @@ which avoids validation-loader teardown stalls and is separate from the measured
 
 FSR frame generation's motion: on devices with `VK_NV_optical_flow` the hardware optical-flow queue supplies the image
 motion of objects that camera reprojection cannot (rivals, the kart's wheels); on by default, `MKW_FG_NVOF=0` opts out,
-`MKW_FG_NVOF_GRID=1|2|4` changes its vector grid (default 4). The provider's game-vector field stage is replaced by a
-source-built kernel (`runtime/gfx/vk/spv/ffx_game_field_spv.h`, reproducible with `tools/ffx/builder/build.py`, matched to the
-official shader by SHA-256 before it is substituted) that keeps verified stationary surfaces still: the asset-free
-64-pixel-motion probe's shadow error falls from 41.429/255 to zero. `MKW_FG_NVOF_GEOMETRY`, `MKW_FG_NVOF_REFINE`, and
+`MKW_FG_NVOF_GRID=1|2|4` changes its vector grid (default 4). The Linux provider compiles the patched game-vector
+field stage from source. On Windows, the runtime matches the signed provider's shader by SHA-256 before substituting
+the embedded kernel (`runtime/gfx/vk/spv/ffx_game_field_spv.h`, reproduced by `tools/ffx/builder/build.py`).
+The fix keeps verified stationary surfaces still. In the asset-free
+64-pixel-motion probe, shadow error falls from 41.429/255 to zero. `MKW_FG_NVOF_GEOMETRY`, `MKW_FG_NVOF_REFINE`, and
 `MKW_FG_NVOF_CAMERA` (default off) test depth classification, endpoint correspondence, and camera agreement respectively;
 race captures still show artifacts with each of them, none is an accepted quality fix. `MKW_FSR_FG_FLAT_DEPTH=1` supplies a
 separate constant depth image to isolate SDK reconstruction; it never changes the game's depth and also does not fix the
