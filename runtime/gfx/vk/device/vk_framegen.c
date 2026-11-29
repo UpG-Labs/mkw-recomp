@@ -939,7 +939,7 @@ static int vrr(void) { return cfg_bool("MKW_VRR"); }
 
 static int fg_engine(void) {
     const char *v = cfg_value("MKW_FG_ENGINE");
-    return !strcmp(v, "dlss") ? 1 : !strcmp(v, "fsr3") ? 2 : 0;
+    return !strcmp(v, "dlss") ? 1 : !strcmp(v, "fsr3") && !vk_tmp_ffx_fg_unavailable() ? 2 : 0;
 }
 
 // The selected provider's total pictures per game frame (generated + source). DLSS's maximum is a device capability.

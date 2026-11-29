@@ -1853,6 +1853,10 @@ void vk_tmp_present(uint64_t frame) {
 }
 
 void vk_tmp_device_init(void) {
+#ifndef _WIN32
+    // Resolve a saved frame-generation selection before the first refresh-rate decision.
+    if (!strcmp(cfg_value("MKW_FG_ENGINE"), "fsr3")) vk_tmp_ffx_load();
+#endif
     // Asset-free FSR/OFA probes can isolate their provider and device teardown from unrelated NGX initialization.
     const char *no_ngx = cfg_get("MKW_PROBE_NO_NGX");
     if (!(no_ngx && strcmp(no_ngx,"0"))) ngx_init();

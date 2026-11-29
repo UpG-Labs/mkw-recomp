@@ -2,7 +2,7 @@ Third-party software used by mkw-recomp
 =======================================
 
 On Windows the settings download the optional libraries from their makers when the player selects them and verify
-their SHA-256 digests (tools/prepare/libs.tsv). The packages also include the native FSR upscalers described below.
+their SHA-256 digests (tools/prepare/libs.tsv). The packages include the native FSR components described below.
 
 NVIDIA DLSS
   This product uses NVIDIA DLSS (Deep Learning Super Sampling): DLSS Super Resolution (nvngx_dlss) and DLSS Frame
@@ -17,10 +17,16 @@ AMD FidelityFX Super Resolution on Windows
   Copyright (c) Advanced Micro Devices, Inc. MIT license: FidelityFX-LICENSE.txt in this folder (the same text also
   covers the FidelityFX shader code built into the program).
 
-Built-in FSR 3.1
+Built-in FSR 3.1 upscaling
   Linux and Windows include native FSR 3.1 from AMD FidelityFX SDK v1.1.4 and Vulkan integration from
   SavageWindRecomp and totk-pc-recomp. Their MIT licenses are in fsr3/LICENSE.txt, fsr3/LICENSE-SavageWind.txt
   and fsr3/LICENSE-TotK.txt. Windows uses these shaders on devices that expose only CPU-visible device-local memory.
+
+AMD FSR 3.1 frame generation on Linux x86_64
+  The separate amd_fidelityfx_framegeneration_vk.so provider builds AMD's FSR 3.1.6 frame interpolation and
+  optical flow from FidelityFX SDK v2.4.0, with the project's stationary motion vector correction. AMD's license
+  is in fsr3fg/FidelityFX-LICENSE.txt. The provider includes miniz 3.1.2, licensed under the MIT license in
+  fsr3fg/miniz-LICENSE.txt.
 
 AMD FidelityFX Super Resolution 4 on Linux x86_64
   The FSR 4.1.2 provider uses fsr4up-vk and AMD's SDK 2.4.0 shaders. See fsr4up-vk/LICENSE and

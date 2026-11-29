@@ -3,6 +3,8 @@
 // to the plane under the shadow; image vectors do not. Compare both with MKW_FSR_PROBE_MV=geometry|image|zero.
 // MKW_FSR_PROBE_INPUT_PREFIX selects raw mode. MKW_FSR_PROBE_FRAMES is then a suffix or a comma-separated suffix list,
 // loading vN.bin and zN.bin from that directory. MKW_FSR_PROBE_VECTOR=x,y replaces raw motion with a constant field.
+// MKW_FSR_PROBE_FORMAT=hdr10 supplies native 10-bit PQ pictures. MKW_FSR_PROBE_RENDER_SIZE can make synthetic
+// motion and depth smaller than the display, as when a temporal upscaler renders below native resolution.
 // Explicit CPU waits are intentional here: this tests the SDK contract, never production frame pacing.
 #include <errno.h>
 #include <limits.h>
@@ -202,6 +204,26 @@ static int finish(VkCtx *c, VkCommandBuffer cb, VkFence fence) {
     return r == VK_SUCCESS && vkWaitForFences(c->device, 1, &fence, VK_TRUE, 10000000000ull) == VK_SUCCESS;
 }
 
+// Keep the analytical reference and PPM in 8-bit code values. The provider sees packed, normalized HDR10 PQ
+// input/output just as in the present path, including its transfer-function and luminance descriptors.
+static void pack_hdr10(uint8_t *pixels, int count) {
+    for (int i = 0; i < count; i++) {
+        uint8_t *p = pixels + i * 4;
+        uint32_t r = (p[0] * 1023u + 127) / 255, g = (p[1] * 1023u + 127) / 255, b = (p[2] * 1023u + 127) / 255;
+        uint32_t packed = r | (g << 10) | (b << 20) | (3u << 30);
+        memcpy(p, &packed, sizeof packed);
+    }
+}
+static void unpack_hdr10(uint8_t *pixels, int count) {
+    for (int i = 0; i < count; i++) {
+        uint8_t *p = pixels + i * 4;
+        uint32_t packed;
+        memcpy(&packed, p, sizeof packed);
+        for (int k = 0; k < 3; k++) p[k] = (uint8_t)((((packed >> (10 * k)) & 1023) * 255 + 511) / 1023);
+        p[3] = 255;
+    }
+}
+
 int probe_fsr_fg(void) {
     const char *raw_prefix = cfg_get("MKW_FSR_PROBE_INPUT_PREFIX");
     int raw_mode = raw_prefix && *raw_prefix;
@@ -211,6 +233,16 @@ int probe_fsr_fg(void) {
         CHECK(W >= 256 && H >= 128 && W <= 4096 && H <= 2160);
     } else if (raw_mode) {
         probe_width = 2560, probe_height = 1440;
+    }
+    const char *format = cfg_get("MKW_FSR_PROBE_FORMAT");
+    CHECK(!format || !strcmp(format, "sdr") || !strcmp(format, "hdr10"));
+    int hdr = format && !strcmp(format, "hdr10");
+    int rw = W, rh = H;
+    const char *render = cfg_get("MKW_FSR_PROBE_RENDER_SIZE");
+    if (render) {
+        char trailing;
+        CHECK(!raw_mode && sscanf(render, "%dx%d%c", &rw, &rh, &trailing) == 2);
+        CHECK(rw >= 16 && rw <= W && rh >= 16 && rh <= H);
     }
     const char *frames = cfg_get("MKW_FSR_PROBE_FRAMES");
     int last_frame = 20, raw_count = 0, *raw_frames = NULL;
@@ -225,7 +257,13 @@ int probe_fsr_fg(void) {
     VkCtx *c = vk_ctx();
     printf("probe-fsr-fg: Vulkan validation active %d\n", c->validation);
     if (cfg_bool("MKW_VK_VALIDATION")) CHECK(c->validation);
-    CHECK(vk_tmp_ffx_load());
+    if (!vk_tmp_ffx_load()) {
+        printf("probe-fsr-fg: the FSR frame generation provider is unavailable\n");
+        vk_shutdown();
+        free(raw_frames);
+        return 1;
+    }
+    printf("probe-fsr-fg: %s, motion and depth %dx%d, display %dx%d\n", hdr ? "HDR10 PQ" : "SDR", rw, rh, W, H);
     int recording = rec_suspend();
     const char *mode = cfg_get("MKW_FSR_PROBE_MV");
     if (!mode) mode = "geometry";
@@ -256,12 +294,14 @@ int probe_fsr_fg(void) {
         .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT};
     CHECK(vmaCreateBuffer(c->vma, &bi, &host, &staging, &memory, &map) == VK_SUCCESS);
     uint8_t *bytes = map.pMappedData;
-    VkFormat formats[4] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16_SFLOAT,
-                          VK_FORMAT_R8G8B8A8_UNORM};
+    VkFormat color_format = hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat formats[4] = {color_format, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16_SFLOAT, color_format};
+    VkExtent3D display_size = {W, H, 1}, render_size = {rw, rh, 1};
+    VkExtent3D extents[4] = {display_size, render_size, render_size, display_size};
     VkImage images[4]; VkImageView views[4]; VmaAllocation allocations[4];
     for (int i = 0; i < 4; i++) {
         VkImageCreateInfo im = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-            .format = formats[i], .extent = {W,H,1}, .mipLevels = 1, .arrayLayers = 1,
+            .format = formats[i], .extent = extents[i], .mipLevels = 1, .arrayLayers = 1,
             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
@@ -299,10 +339,10 @@ int probe_fsr_fg(void) {
         uint64_t prepare_start = raw_mode ? perf_begin() : 0;
         int frame = raw_mode ? raw_frames[slot] : slot;
         if (raw_mode) {
-            CHECK(read_raw(raw_prefix, 'z', (unsigned)frame, W, H, bytes, BYTES));
-            CHECK(read_raw(raw_prefix, 'v', (unsigned)frame, W, H, bytes + BYTES, BYTES));
+            CHECK(read_raw(raw_prefix, 'z', (unsigned)frame, W, H, bytes + BYTES, BYTES));
+            CHECK(read_raw(raw_prefix, 'v', (unsigned)frame, W, H, bytes + BYTES * 2, BYTES));
             if (constant_vector) {
-                uint16_t *mv = (uint16_t *)(bytes + BYTES);
+                uint16_t *mv = (uint16_t *)(bytes + BYTES * 2);
                 uint16_t x16 = half(vector_x), y16 = half(vector_y);
                 for (int p = 0; p < W * H; p++) mv[p * 2] = x16, mv[p * 2 + 1] = y16;
             }
@@ -310,9 +350,9 @@ int probe_fsr_fg(void) {
                 for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
                     int p = y * W + x;
                     float depth;
-                    memcpy(&depth, bytes + (size_t)p * sizeof depth, sizeof depth);
+                    memcpy(&depth, bytes + BYTES + (size_t)p * sizeof depth, sizeof depth);
                     int shade = (int)lrintf(fminf(fmaxf(depth, 0), 1) * 255);
-                    uint8_t *px = bytes + BYTES * 2 + p * 4;
+                    uint8_t *px = bytes + p * 4;
                     px[0] = (uint8_t)(x * 255u / (W - 1));
                     px[1] = (uint8_t)(y * 255u / (H - 1));
                     px[2] = (uint8_t)shade;
@@ -324,14 +364,19 @@ int probe_fsr_fg(void) {
                 int p = y * W + x;
                 for (int k = 0; k < 3; k++) bytes[p * 4 + k] = channel(x, y, frame, k);
                 bytes[p * 4 + 3] = 255;
+            }
+            for (int y = 0; y < rh; y++) for (int x = 0; x < rw; x++) {
+                int p = y * rw + x;
+                int dx = (2 * x + 1) * W / (2 * rw), dy = (2 * y + 1) * H / (2 * rh);
                 // Finite perspective near=1, far=100, body at 2 units, road at 4.
-                ((float *)(bytes + BYTES))[p] = (100.f - 100.f / (body(x,y) ? 2.f : 4.f)) / 99.f;
-                int still = body(x,y) || !strcmp(mode, "zero") || (!strcmp(mode,"image") && shadow(x,y));
+                ((float *)(bytes + BYTES))[p] = (100.f - 100.f / (body(dx,dy) ? 2.f : 4.f)) / 99.f;
+                int still = body(dx,dy) || !strcmp(mode, "zero") || (!strcmp(mode,"image") && shadow(dx,dy));
                 uint16_t *mv = (uint16_t *)(bytes + BYTES * 2) + p * 2;
-                mv[0] = still ? 0 : half(constant_vector ? vector_x : motion_x);
-                mv[1] = still ? 0 : half(constant_vector ? vector_y : motion_y);
+                mv[0] = still ? 0 : half(constant_vector ? vector_x : motion_x * rw / W);
+                mv[1] = still ? 0 : half(constant_vector ? vector_y : motion_y * rh / H);
             }
         }
+        if (hdr && (!raw_mode || !slot)) pack_hdr10(bytes, W * H);
         CHECK(vmaFlushAllocation(c->vma, memory, 0, BYTES * 3) == VK_SUCCESS);
         if (slot) CHECK(vkResetFences(c->device, 1, &fence) == VK_SUCCESS);
         CHECK(vkResetCommandBuffer(cb, 0) == VK_SUCCESS);
@@ -353,13 +398,13 @@ int probe_fsr_fg(void) {
         int first_upload = raw_mode && slot ? 1 : 0;
         for (int i = first_upload; i < 3; i++) {
             VkBufferImageCopy cp = {.bufferOffset = (VkDeviceSize)i * BYTES,
-                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, .imageExtent = {W,H,1}};
+                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, .imageExtent = extents[i]};
             vkCmdCopyBufferToImage(cb, staging, images[i], VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
         }
         barrier(cb);
         VkTmpFgInputs in = {.depth = images[1], .mv = images[2], .depth_view = views[1], .mv_view = views[2],
-            .depth_fmt = VK_FORMAT_R32_SFLOAT, .w = W, .h = H, .reset = !slot,
-            .near_ = 1, .far_ = 100, .fov_y = 1.04719755f, .aspect = raw_mode ? (float)W / H : 2,
+            .depth_fmt = VK_FORMAT_R32_SFLOAT, .w = rw, .h = rh, .reset = !slot,
+            .near_ = 1, .far_ = 100, .fov_y = 1.04719755f, .aspect = (float)W / H,
             .frame_ms = 1000.f/60, .frame = (uint64_t)slot+1};
         in.cam[0] = in.cam[5] = in.cam[10] = 1;
         VkTmpPic color = {images[0],views[0],formats[0],W,H}, out = {images[3],views[3],formats[3],W,H};
@@ -413,6 +458,7 @@ int probe_fsr_fg(void) {
         }
     }
     CHECK(vmaInvalidateAllocation(c->vma, memory, 0, VK_WHOLE_SIZE) == VK_SUCCESS);
+    if (hdr && (!raw_mode || output_path)) unpack_hdr10(bytes + BYTES * 3, W * H);
     double error[3] = {0}; int count[3] = {0}, bad[3] = {0};
     if (!raw_mode) for (int y = 16; y < H-16; y++) for (int x = 16; x < W-16; x++) {
         int group = body(x,y) ? 0 : shadow(x,y) ? 1 : 2;

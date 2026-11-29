@@ -613,6 +613,14 @@ msgstr ""
 "DLSS Frame Generation (RTX 40 dan 50) dan AMD FSR 3.1 memakai kedalaman dan gerakan adegan dan "
 "membutuhkan upscaling DLSS atau FSR yang aktif."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "Mesin ini tidak tersedia. MKW Recomp yang menghasilkan frame."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "Mesin ini memerlukan upscaling AI. MKW Recomp menghasilkan frame sampai upscaling aktif."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

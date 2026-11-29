@@ -58,6 +58,7 @@ typedef struct VkCtx {
     int has_oflow;
     int fsr4_at_start;                  // the optional FSR 4 device features were requested
     int fsr4_features;                  // common Vulkan facilities for a 4.x network (the provider checks which one)
+    int fsr_fg_features;                // features enabled for the bundled Linux frame-generation shaders
     int xfer_shared;                        // 1: no separate queue; serialise with gfx_queue
     VmaAllocator vma;
     VkSemaphore timeline;                   // one timeline semaphore; values are issued by vk_sync.c

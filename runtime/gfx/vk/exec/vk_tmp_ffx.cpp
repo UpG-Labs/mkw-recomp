@@ -1,6 +1,7 @@
 // FSR upscaling through AMD's FidelityFX API (MIT, runtime/third_party/ffx_sdk). Windows uses AMD's SDK 2.x
 // loader and providers beside mkw.exe, or the legacy 3.1 DLL. Linux FSR 4 uses the bundled native Vulkan
-// provider in lib/. Query the providers on this device and pin the requested version when creating a context.
+// provider in lib/, and Linux FSR 3.1 frame generation uses its own native SDK provider in that directory.
+// Query the providers on this device and pin the requested upscaler version when creating a context.
 // Render-size changes within a context's maximum keep their history; changing algorithms resets it.
 //
 // The inputs are vk_temporal.c's: the tonemapped scene (perceptual colour, so FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB
@@ -10,6 +11,7 @@
 #include <windows.h>
 #include "ffx_game_field_spv.h"
 #else
+#include <atomic>
 #include <dlfcn.h>
 #endif
 #include <stdio.h>
@@ -48,9 +50,25 @@ struct FfxApi {
     int tried = 0, ok = 0, legacy = 0;   // legacy: amd_fidelityfx_vk.dll, which takes the deprecated backend descriptor
     char path[1024] = {};
 };
-FfxApi A;   // the upscaler provider, and the standard frame-generation provider
-#ifdef _WIN32
-FfxApi B;   // opt-in MKW_FFX_FG_LIBRARY provider for frame generation only
+FfxApi A;   // Windows loader or Linux FSR 4 upscaler
+FfxApi B;   // Linux frame generation or the explicit MKW_FFX_FG_LIBRARY override
+#ifndef _WIN32
+std::atomic<int> fg_supported{-1};   // resolved under provider_lock; also read by the pacing and menu threads
+bool bundled_fg = false;
+
+bool fg_output_supported(VkPhysicalDevice physical, VkFormat format) {
+    // Vulkan 1.3 exposes individual formats even on devices without the blanket
+    // shaderStorageImageReadWithoutFormat feature. These views have optimal tiling.
+    VkFormatProperties3 features = {};
+    features.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3;
+    VkFormatProperties2 properties = {};
+    properties.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2;
+    properties.pNext = &features;
+    vkGetPhysicalDeviceFormatProperties2(physical, format, &properties);
+    constexpr VkFormatFeatureFlags2 needed = VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+        VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT | VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+    return (features.optimalTilingFeatures & needed) == needed;
+}
 #endif
 PlatMutex provider_lock = PLAT_MUTEX_INIT;   // launcher/menu and replay can both check availability
 struct Version {
@@ -353,51 +371,15 @@ void load_api_exports(FfxApi &api, void *library) {
     api.ok = api.create && api.destroy && api.configure && api.query && api.dispatch;
 }
 
+bool absolute_library_path(const char *path) {
 #ifdef _WIN32
-int absolute_library_path(const char *path) {
     int drive = ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
                 path[1] == ':' && (path[2] == '\\' || path[2] == '/');
     int unc = (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/');
     return drive || unc;
-}
-
-FfxApi *load_explicit_fg_api(const char *override) {
-    if (B.tried) return B.ok ? &B : nullptr;
-    B.tried = 1;
-    snprintf(B.path, sizeof B.path, "%s", override);
-    if (!absolute_library_path(B.path)) {
-        rt_log("ffx[fg]: explicit library %s is not an absolute path; frame generation is unavailable", B.path);
-        return nullptr;
-    }
-    HMODULE m = LoadLibraryA(B.path);
-    if (!m) {
-        rt_log("ffx[fg]: explicit library %s could not be loaded (%lu); frame generation is unavailable",
-               B.path, GetLastError());
-        return nullptr;
-    }
-    B.lib = m;
-    B.legacy = 0;
-    load_api_exports(B, m);
-    rt_log("ffx[fg]: %s %s", B.path,
-           B.ok ? "loaded" : "lacks one or more of the five API entry points: frame generation is unavailable");
-    return B.ok ? &B : nullptr;
-}
-#endif
-
-FfxApi *fg_api() {
-    const char *override = cfg_get("MKW_FFX_FG_LIBRARY");
-    if (override && *override) {
-#ifdef _WIN32
-        return load_explicit_fg_api(override);
 #else
-        return nullptr;
+    return path[0] == '/';
 #endif
-    }
-    if (!vk_tmp_ffx_load()) return nullptr;
-    static int told;
-    if (!told++)
-        rt_log("ffx[fg]: using the upscaler API selection from %s (standard provider)", A.path);
-    return &A;
 }
 
 // Called with provider_lock held. Libraries outlive all deferred GPU context destruction.
@@ -452,17 +434,85 @@ int load_provider() {
     return A.ok;
 }
 
+// Called with provider_lock held. On Linux the FSR 4 library has the same five exports,
+// but supports only upscaling; it can never service frame-generation calls.
+FfxApi *load_fg_provider() {
+    const char *path = cfg_get("MKW_FFX_FG_LIBRARY");
+    if (!path || !*path) {
+#ifdef _WIN32
+        return load_provider() ? &A : nullptr;
+#else
+        // Both AppRun on a mounted AppImage and the extracted runtime's RUNPATH find lib/.
+        path = "amd_fidelityfx_framegeneration_vk.so";
+        if (!B.tried) bundled_fg = true;
+#endif
+    } else if (!absolute_library_path(path)) {
+        if (!B.tried) rt_log("ffx[fg]: explicit library %s needs an absolute path", path);
+        B.tried = 1;
+        return nullptr;
+    }
+    if (!B.tried) {
+        B.tried = 1;
+        if (snprintf(B.path, sizeof B.path, "%s", path) >= (int)sizeof B.path) {
+            rt_log("ffx[fg]: provider path is too long");
+            return nullptr;
+        }
+        B.lib = plat_lib_open(B.path);
+        if (!B.lib) {
+#ifdef _WIN32
+            rt_log("ffx[fg]: could not load %s (error %lu)", B.path, GetLastError());
+#else
+            rt_log("ffx[fg]: could not load %s: %s", B.path, dlerror());
+#endif
+            return nullptr;
+        }
+        load_api_exports(B, B.lib);
+        rt_log("ffx[fg]: %s %s", B.path, B.ok ? "loaded" : "lacks the FidelityFX API entry points");
+    }
+    return B.ok ? &B : nullptr;
+}
+
+FfxApi *fg_api() {
+    plat_mutex_lock(&provider_lock);
+    FfxApi *api = load_fg_provider();
+#ifndef _WIN32
+    const VkCtx *c = vk_ctx();
+    if (!api) fg_supported = 0;
+    if (api && c) {
+        if (fg_supported < 0) {
+            VkDeviceContext dc = {c->device, c->phys, vkGetDeviceProcAddr};
+            uint64_t count = 0;
+            ffxQueryDescGetVersions q = {};
+            q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+            q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
+            q.device = &dc;
+            q.outputCount = &count;
+            bool supported = api->query(nullptr, &q.header) == FFX_API_RETURN_OK && count > 0;
+            if (!supported) rt_log("ffx[fg]: %s offers no frame generation on %s", api->path, c->props.deviceName);
+            if (bundled_fg && !c->fsr_fg_features) {
+                rt_log("ffx[fg]: device lacks the features required by the Linux FSR 3.1 frame-generation shaders");
+                supported = false;
+            }
+            fg_supported = supported;
+        }
+        if (!fg_supported) api = nullptr;
+    }
+#endif
+    plat_mutex_unlock(&provider_lock);
+    return api;
+}
+
 }  // namespace
 
 extern "C" int vk_tmp_ffx_load(void) {
+    return fg_api() != nullptr;
+}
+
+extern "C" int vk_tmp_ffx_fg_unavailable(void) {
 #ifdef _WIN32
-    plat_mutex_lock(&provider_lock);
-    int ok = load_provider();
-    plat_mutex_unlock(&provider_lock);
-    return ok;
-#else
-    // The Linux shared library only implements upscaling. Frame generation uses the port's own engine.
     return 0;
+#else
+    return fg_supported.load(std::memory_order_relaxed) == 0;
 #endif
 }
 
@@ -550,7 +600,7 @@ struct {
     ffxContext ctx = nullptr;
     FfxApi *api = nullptr;   // the API that created ctx, and must destroy it
     uint32_t w = 0, h = 0, rw = 0, rh = 0;
-    VkFormat fmt = VK_FORMAT_UNDEFINED;
+    VkFormat fmt = VK_FORMAT_UNDEFINED, unsupported_format = VK_FORMAT_UNDEFINED;
     VkImage flat_depth = VK_NULL_HANDLE;
     VmaAllocation flat_alloc = VK_NULL_HANDLE;
     uint32_t flat_log_w = 0, flat_log_h = 0;
@@ -558,6 +608,13 @@ struct {
     uint64_t id = 0, last_frame = 0, evals = 0;
     int failed = 0;
 } FG;
+
+void fg_fail() {
+    FG.failed = 1;
+#ifndef _WIN32
+    fg_supported = 0;
+#endif
+}
 
 void fg_destroy() {
     if (!FG.ctx && !FG.flat_depth) return;
@@ -624,14 +681,25 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
     const char *flat = cfg_get("MKW_FSR_FG_FLAT_DEPTH");
     int use_flat_depth = flat && strcmp(flat, "0");
     if (FG.failed) return 0;
-    FfxApi *api = fg_api();
+    FfxApi *api = FG.ctx ? FG.api : fg_api();
     if (!api) {
-        FG.failed = 1;
+        fg_fail();
         return 0;
     }
     const VkCtx *c = vk_ctx();
     if (FG.ctx && (FG.w != bb->w || FG.h != bb->h || FG.fmt != bb->fmt || in->w > FG.rw || in->h > FG.rh)) fg_destroy();
     if (!FG.ctx) {
+#ifndef _WIN32
+        // The final interpolation pass also reads the generated frame as a storage image.
+        // A driver may support the SDR format but not the format of the HDR output.
+        if (bundled_fg && out->fmt == FG.unsupported_format) return 0;
+        if (bundled_fg && !fg_output_supported(c->phys, out->fmt)) {
+            FG.unsupported_format = out->fmt;
+            rt_log("ffx[fg]: output format %d lacks formatless storage access; using the port's frame generation",
+                   (int)out->fmt);
+            return 0;
+        }
+#endif
         ffxCreateContextDescFrameGeneration d = {};
         d.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
         ffxCreateContextDescFrameGenerationVersion api_version = {};
@@ -670,7 +738,8 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
         if (r == FFX_API_RETURN_OK && use_flat_depth) flat_depth_create(c, bb->w, bb->h);
         vk_queue_unlock();
         if (r != FFX_API_RETURN_OK) {
-            FG.ctx = nullptr, FG.failed = 1;
+            FG.ctx = nullptr;
+            fg_fail();
             rt_log("ffx: frame generation context %ux%u could not be created (%u): the port's own frame generation",
                    bb->w, bb->h, r);
             return 0;
@@ -711,7 +780,7 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
     if (hl) cf.HUDLessColor = pic(hl, 0);
     ffxReturnCode_t r = api->configure(&FG.ctx, &cf.header);
     if (r != FFX_API_RETURN_OK) {
-        FG.failed = 1;
+        fg_fail();
         rt_log("ffx: frame generation configure failed (%u): the port's own frame generation", r);
         return 0;
     }
@@ -784,5 +853,9 @@ extern "C" void vk_tmp_ffx_shutdown(void) {
     fg_destroy();
     plat_mutex_lock(&provider_lock);
     versions = {};
+#ifndef _WIN32
+    fg_supported = -1;
+#endif
+    FG = {};
     plat_mutex_unlock(&provider_lock);
 }

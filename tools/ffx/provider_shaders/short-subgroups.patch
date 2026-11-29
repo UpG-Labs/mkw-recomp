@@ -1,0 +1,37 @@
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/opticalflow/ffx_opticalflow_compute_optical_flow_v5.h
+@@ -45,2 +45,24 @@
+
++// Keep the 64-thread SAD search consistent on hardware with more than two waves per group.
++FFX_GROUPSHARED FfxUInt32 sShortWaveResult;
++
++FfxUInt32 ReduceShortWaves(FfxUInt32 waveValue, FfxInt32 localIndex, bool sum)
++{
++    if (localIndex == 0)
++        sShortWaveResult = sum ? 0u : 0xffffffffu;
++    FFX_GROUP_MEMORY_BARRIER;
++    if (ffxWaveIsFirstLane())
++    {
++        if (sum)
++            InterlockedAdd(sShortWaveResult, waveValue);
++        else
++            InterlockedMin(sShortWaveResult, waveValue);
++    }
++    FFX_GROUP_MEMORY_BARRIER;
++    FfxUInt32 result = sShortWaveResult;
++    // The next reduction may reuse this location once all lanes have read the result.
++    FFX_GROUP_MEMORY_BARRIER;
++    return result;
++}
++
+ FfxUInt32 BlockSad64(FfxUInt32 blockSadSum, FfxInt32 iLocalIndex, FfxInt32 iLaneToBlockId, FfxInt32 block)
+@@ -64,2 +86,4 @@
+
++    if (ffxWaveLaneCount() < 32)
++        return ReduceShortWaves(blockSadSum, iLocalIndex, true);
+     return blockSadSum;
+@@ -86,2 +110,4 @@
+
++    if (ffxWaveLaneCount() < 32)
++        return ReduceShortWaves(min0123, iLocalIndex, false);
+     return min0123;

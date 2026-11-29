@@ -86,7 +86,8 @@ int vk_tmp_ngx_fg_max(void);
 int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const VkTmpPic *bb, const VkTmpPic *hl, const VkTmpPic *out);
 
 // FFX (vk_tmp_ffx.cpp)
-int vk_tmp_ffx_load(void);   // standard frame-generation provider
+int vk_tmp_ffx_load(void);   // selected frame-generation provider and device support
+int vk_tmp_ffx_fg_unavailable(void);   // cached native provider failure, safe during frame pacing
 int vk_tmp_ffx_available(int engine);   // upscaler for the requested FSR major version
 typedef struct {
     VkImage image;

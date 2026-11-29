@@ -550,6 +550,14 @@ msgstr ""
 "由谁来生成游戏帧之间的帧。移植版自带的方式在任何设备上都能用。NVIDIA DLSS 帧生成（RTX 40 和 50）和 AMD FSR 3.1 使用场景的深度和运动信息，并且需要开启 DLSS "
 "或 FSR AI 超分辨率。"
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "此引擎不可用。帧由 MKW Recomp 生成。"
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "此引擎需要 AI 超分辨率。启用前，帧由 MKW Recomp 生成。"
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

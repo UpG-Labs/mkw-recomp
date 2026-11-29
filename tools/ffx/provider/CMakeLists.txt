@@ -64,9 +64,19 @@ target_include_directories(mkw_fsr_fg_vk PRIVATE
 
 target_link_libraries(mkw_fsr_fg_vk PRIVATE
     "${MKW_FFX_VULKAN_LIBRARY}"
-    version
-    user32
 )
+
+if(WIN32)
+    target_link_libraries(mkw_fsr_fg_vk PRIVATE version user32)
+else()
+    set_target_properties(mkw_fsr_fg_vk PROPERTIES PREFIX "" OUTPUT_NAME amd_fidelityfx_framegeneration_vk
+        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+    target_compile_options(mkw_fsr_fg_vk PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-include${MKW_FFX_COMPAT}>"
+        -Wno-deprecated-declarations) # The SDK implements its older public descriptors, too.
+    set(exports "${CMAKE_CURRENT_LIST_DIR}/linux.exports")
+    set_property(TARGET mkw_fsr_fg_vk APPEND PROPERTY LINK_DEPENDS "${exports}")
+    target_link_options(mkw_fsr_fg_vk PRIVATE -Wl,-z,defs "-Wl,--version-script=${exports}")
+endif()
 
 if(MSVC)
     target_compile_options(mkw_fsr_fg_vk PRIVATE

@@ -608,6 +608,14 @@ msgstr ""
 "mọi nơi. NVIDIA DLSS Frame Generation (RTX 40 và 50) và AMD FSR 3.1 dùng độ sâu và chuyển động "
 "của cảnh và cần bật nâng phân giải DLSS hoặc FSR."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "Bộ tạo khung hình này không khả dụng. MKW Recomp sẽ tạo khung hình."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "Bộ tạo khung hình này cần nâng phân giải bằng AI. MKW Recomp sẽ tạo khung hình cho đến khi tính năng đó hoạt động."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

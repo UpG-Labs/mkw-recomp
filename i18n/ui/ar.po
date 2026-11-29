@@ -600,6 +600,14 @@ msgstr ""
 "Generation (RTX 40 و50) وAMD FSR 3.1 تستخدمان عمق المشهد وحركته وتحتاجان إلى تفعيل تكبير DLSS أو "
 "FSR."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "هذا المحرك غير متاح. يتولى MKW Recomp توليد الإطارات."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "يتطلب هذا المحرك التكبير بالذكاء الاصطناعي. يتولى MKW Recomp توليد الإطارات حتى تفعيل التكبير."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

@@ -351,11 +351,10 @@ static void auto_undo(void) {
 
 // What the graphics card draws and how much, each row the console's by default: the preset first with the four rows it
 // sets hanging under it, then the resolution, then how fast frames come.
-// Under an upscaler, frame generation engine or Reflex row: its value applies after a restart (1), or this PC cannot
-// run it (2: the game's own picture and pacing stay)
-static void engine_note(int state) {
+// A restart is needed (1), or this PC cannot run the selected engine (2).
+static void engine_note(int state, UiTextId unavailable = UI_MENU_NOT_AVAILABLE) {
     if (state == 1) opt_text(UI_MENU_AFTER_RESTART, true);
-    else if (state == 2) opt_text(UI_MENU_NOT_AVAILABLE, true);
+    else if (state == 2) opt_text(unavailable, true);
 }
 
 // The libraries the upscaler, the frame generation engine and RenHDrum picked now need (tools/prepare/libs.tsv's
@@ -387,7 +386,7 @@ static void libs_sync(void) {
 
 // engine_note, or what the download of feature (name: the engine's) is doing: its progress, its failure, or that the
 // files it brought load at the next start (an engine that found none at start says "not available" until then)
-static void libs_note(const char *feature, const char *name, int state) {
+static void libs_note(const char *feature, const char *name, int state, UiTextId unavailable = UI_MENU_NOT_AVAILABLE) {
     LibsState s = libs_state();
     char text[512];
     bool mine = state != 0 && strstr(s.features, feature);
@@ -401,7 +400,7 @@ static void libs_note(const char *feature, const char *name, int state) {
     } else if (mine && s.fetched > 0) {
         snprintf(text, sizeof text, menu_text(UI_MENU_LIB_READY), name);
         opt_text(text, true);
-    } else engine_note(state);
+    } else engine_note(state, unavailable);
 }
 
 static void tab_graphics(float scale) {
@@ -444,15 +443,19 @@ static void tab_graphics(float scale) {
     opt_choice("MKW_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
     if (strcmp(cfg_value("MKW_UPSCALER"), "fsr")) opt_disable_next(UI_MENU_SHARPNESS_FSR_ONLY);   // FSR's own pass
     opt_slider("MKW_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
+    bool upscaler_available = false;
     {   // Temporal upscaling in place of the game's upscale (gfx/vk/exec/vk_temporal.c).
         static const char *const vals[] = {"off", "dlss", "fsr3", "fsr4"};
         const char *names[] = {menu_text(UI_MENU_PERF_OFF), "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4"};
         opt_choice_list("MKW_TEMPORAL", UI_MENU_TEMPORAL, vals, names, IM_ARRAYSIZE(vals), UI_MENU_TEMPORAL_DESC);
         libs_sync();
         const char *selected = cfg_value("MKW_TEMPORAL");
-        for (int i = 1; i < IM_ARRAYSIZE(vals); i++)
-            if (!strcmp(selected, vals[i]))
-                libs_note(i == 1 ? "dlss" : "fsr3", names[i], vk_tmp_menu_state("MKW_TEMPORAL"));
+        for (int i = 1; i < IM_ARRAYSIZE(vals); i++) {
+            if (strcmp(selected, vals[i])) continue;
+            int state = vk_tmp_menu_state("MKW_TEMPORAL");
+            upscaler_available = !state;
+            libs_note(i == 1 ? "dlss" : "fsr3", names[i], state);
+        }
         static const char *const qv[] = {"native", "quality", "balanced", "performance", "ultra"};
         const char *qn[5] = {menu_text(UI_MENU_TQ_NATIVE), menu_text(UI_MENU_TQ_QUALITY), menu_text(UI_MENU_TQ_BALANCED),
                               menu_text(UI_MENU_TQ_PERFORMANCE), menu_text(UI_MENU_TQ_ULTRA)};
@@ -487,8 +490,13 @@ static void tab_graphics(float scale) {
         const char *names[3] = {"MKW Recomp", "NVIDIA DLSS", "AMD FSR 3.1"};
         opt_choice_list("MKW_FG_ENGINE", UI_MENU_FG_ENGINE, vals, names, 3, UI_MENU_FG_ENGINE_DESC);
         libs_sync();
-        bool dlss = !strcmp(cfg_value("MKW_FG_ENGINE"), "dlss");
-        libs_note(dlss ? "dlssg" : "fsr3fg", names[dlss ? 1 : 2], vk_tmp_menu_state("MKW_FG_ENGINE"));
+        const char *engine = cfg_value("MKW_FG_ENGINE");
+        if (strcmp(cfg_value("MKW_FRAMEGEN"), "off") && strcmp(engine, "flow")) {
+            bool dlss = !strcmp(engine, "dlss");
+            int state = vk_tmp_menu_state("MKW_FG_ENGINE");
+            libs_note(dlss ? "dlssg" : "fsr3fg", names[dlss ? 1 : 2], state, UI_MENU_FG_UNAVAILABLE);
+            if (!state && !upscaler_available) opt_text(UI_MENU_FG_NEEDS_UPSCALING, true);
+        }
     }
     {   // NVIDIA Reflex (gfx/vk/device/vk_reflex_frame.c), live
         static const char *const vals[] = {"off", "on", "boost"};

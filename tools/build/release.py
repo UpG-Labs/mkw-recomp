@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dist import WIN_DLLS, fetch  # noqa: E402
 import fsr4_linux  # noqa: E402
+import fsr_fg_linux  # noqa: E402
 import sysroot  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -198,6 +199,7 @@ def linux(dist: Path, version: str, arch: str = "x86_64", noavx2: bool = False) 
     licenses(app / "licenses")
     if arch == "x86_64":
         check_linux_baseline(fsr4_linux.stage(sysroot.SYSROOT, app))
+        check_linux_baseline(fsr_fg_linux.stage(sysroot.SYSROOT, app))
     check_no_game(app)
     (app / "AppRun").write_text(APPRUN)
     (app / "AppRun").chmod(0o755)

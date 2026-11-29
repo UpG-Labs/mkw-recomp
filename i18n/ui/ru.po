@@ -607,6 +607,14 @@ msgstr ""
 "Frame Generation (RTX 40 и 50) и AMD FSR 3.1 используют глубину и движение сцены и требуют "
 "включённого ИИ-масштабирования DLSS или FSR."
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "Этот способ недоступен. Кадры генерирует MKW Recomp."
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "Для этого способа требуется ИИ-масштабирование. Пока оно не активно, кадры генерирует MKW Recomp."
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"

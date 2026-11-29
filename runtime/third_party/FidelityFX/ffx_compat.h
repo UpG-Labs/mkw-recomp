@@ -60,9 +60,11 @@ template <typename... A> static inline int sprintf_s(char *d, size_t n, const ch
 // The contexts are opaque arrays of FFX_SDK_DEFAULT_CONTEXT_SIZE words, sized for Windows, where wchar_t is 2 bytes:
 // with Linux's 4-byte wchar_t the frame interpolation context's own part is 768,072 bytes (401,992 with 2-byte
 // wchar_t), past its 524,288 (a static assertion in ffx_frameinterpolation.cpp). Twice the room where wchar_t is wider.
+#ifndef FFX_FRAMEGENERATION  // The standalone frame generator sizes its opaque SDK 2.4.0 contexts in its Linux patch.
 #include <FidelityFX/host/ffx_types.h>
 #if __SIZEOF_WCHAR_T__ > 2
 #undef FFX_SDK_DEFAULT_CONTEXT_SIZE
 #define FFX_SDK_DEFAULT_CONTEXT_SIZE (1024 * 256)
+#endif
 #endif
 #define FFX_UNUSED(x) ((void)(x))  // (as ffx_util.h has it: ffx_message.cpp uses it through ffx_assert.h alone)

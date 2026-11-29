@@ -39,6 +39,7 @@ static const char *cfg_value(const char *key) {
 }
 static int vk_tmp_engine(void) { return temporal; }
 static int vk_tmp_ffx_load(void) { return ffx_available; }
+static int vk_tmp_ffx_fg_unavailable(void) { return ffx_available < 0; }
 static int vk_tmp_ngx_fg_max(void) { return ngx_generated; }
 static int turbo_speed(void) { return turbo; }
 static int ov_movie_playing(void) { return movie; }
@@ -127,6 +128,7 @@ def selector(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ("120", 2, 119.88, 4, 0, 0, 1, "fsr3", 0, 1, 0, (4, 4, 0)),   # no temporal inputs: native
         ("120", 2, 119.88, 4, 0, 0, 1, "fsr3", 1, 0, 0, (2, 4, 0)),   # DLSS SR + FSR FG
         ("auto", 2, 90, 4, 0, 0, 1, "fsr3", 2, 1, 0, (1, 3, 0)),       # capped 2x would judder
+        ("auto", 3, 60, 4, 0, 0, 1, "fsr3", 2, -1, 0, (3, 3, 0)),  # known unavailable: native 20 to 60 Hz
         ("auto", 2, 90, 4, 0, 0, 1, "flow", 0, 0, 0, (3, 3, 0)),       # native 3x still fits
         ("auto", 2, 90, 4, 1, 0, 1, "fsr3", 1, 0, 0, (2, 3, 0)),       # VRR cap
         ("3", 2, 90, 4, 0, 0, 1, "fsr3", 2, 1, 0, (2, 3, 1)),

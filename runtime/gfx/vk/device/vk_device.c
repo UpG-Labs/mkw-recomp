@@ -402,11 +402,17 @@ static int create_device(void) {
         ext[n_ext++] = VK_EXT_SHADER_FLOAT8_EXTENSION_NAME;
         CHAIN(float8, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT);
     }
-    // Recent DXC also uses linear derivatives for the diagnostic frame generation provider's SPD QuadReadAcross.
+    // The Linux FSR frame-generation provider uses linear compute derivatives for SPD's quad reads.
+    // Enable them at device creation so switching the frame generation engine live is possible.
+#ifdef _WIN32
     const char *ffx_library = cfg_get("MKW_FFX_FG_LIBRARY");
     if (!ffx_library || !*ffx_library) ffx_library = cfg_get("MKW_FFX_LIBRARY");
+    int source_fg = ffx_library && *ffx_library;
+#else
+    int source_fg = 1;
+#endif
     const char *compute_derivatives = cfg_get("MKW_FFX_COMPUTE_DERIV");
-    if ((g_vk.fsr4_at_start || (ffx_library && *ffx_library && !(compute_derivatives && !strcmp(compute_derivatives, "0")))) &&
+    if ((g_vk.fsr4_at_start || (source_fg && !(compute_derivatives && !strcmp(compute_derivatives, "0")))) &&
         has_ext(ep, ne, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
         has_compute_derivatives = 1;
         ext[n_ext++] = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME;
@@ -543,10 +549,20 @@ static int create_device(void) {
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
     // stays on: guest shaders index constant buffers freely and out-of-range reads must stay harmless).
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
-    if (ffx_library && *ffx_library)
-        rt_log("vk: source FSR provider compute-quad derivatives: extension %d, linear %d, quads %d",
-               has_compute_derivatives, c->compute_derivatives.computeDerivativeGroupLinear,
-               c->compute_derivatives.computeDerivativeGroupQuads);
+    if (source_fg) {
+        VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
+        VkSubgroupFeatureFlags ops = VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT;
+        g_vk.fsr_fg_features = c->compute_derivatives.computeDerivativeGroupLinear &&
+                               c->f2.features.shaderStorageImageExtendedFormats &&
+                               (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (sg.supportedOperations & ops) == ops &&
+                               props.properties.limits.maxComputeWorkGroupInvocations >= 256 &&
+                               props.properties.limits.maxComputeWorkGroupSize[0] >= 256;
+        rt_log("vk: source FSR frame-generation features %d (compute derivatives %d, linear %d, subgroup operations %#x)",
+               g_vk.fsr_fg_features, has_compute_derivatives, c->compute_derivatives.computeDerivativeGroupLinear,
+               (unsigned)sg.supportedOperations);
+    }
     if (g_vk.fsr4_at_start) {
         VkPhysicalDeviceVulkan13Properties props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
         VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &props};

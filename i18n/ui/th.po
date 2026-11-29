@@ -597,6 +597,14 @@ msgstr ""
 "50) และ AMD FSR 3.1 ใช้ข้อมูลความลึกและการเคลื่อนไหวของฉาก และต้องเปิดการอัปสเกลด้วย AI แบบ DLSS "
 "หรือ FSR"
 
+msgctxt "UI_MENU_FG_UNAVAILABLE"
+msgid "This engine is unavailable. MKW Recomp generates the frames."
+msgstr "ใช้วิธีนี้ไม่ได้ MKW Recomp จะสร้างเฟรมให้"
+
+msgctxt "UI_MENU_FG_NEEDS_UPSCALING"
+msgid "This engine needs AI upscaling. MKW Recomp generates the frames until an upscaler is active."
+msgstr "วิธีนี้ต้องใช้การอัปสเกลด้วย AI ระหว่างที่ยังไม่ได้เปิดใช้ MKW Recomp จะสร้างเฟรมให้"
+
 msgctxt "UI_MENU_REFLEX"
 msgid "NVIDIA Reflex"
 msgstr "NVIDIA Reflex"
