@@ -185,8 +185,8 @@ int vk_fg_wanted(void);   // MKW_FRAMEGEN is not off: the swapchain keeps spare 
 // its own and submits the frames made between the last game frame and it. out: what to show, in order (the made
 // frames, then the game's), each a GENERAL R8G8B8A8_UNORM image of *w x *h; *step: the time between two of them.
 // Returns how many; 0 = off or not possible now: the caller presents src as without it. at: the pacer's display time.
-int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, VkImage out[VK_FG_MAX], int *w, int *h,
-                uint64_t *step);
+int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, int title_wait,
+                VkImage out[VK_FG_MAX], int *w, int *h, uint64_t *step);
 // What vk_fg_frame records, into cb, with `made` frames between the last call's picture and this one (none on the
 // first call): for --probe-framegen. Returns the frames in out, 0 on failure.
 int vk_fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int crop[4], int made, VkImage out[VK_FG_MAX],

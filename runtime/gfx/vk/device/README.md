@@ -35,3 +35,7 @@ fps from 30 game fps. With a 4x engine, 20 game fps produces at most 80 displaye
 Display refresh and available swapchain slots can lower these rates further. On fixed-refresh screens where the output
 does not divide the refresh evenly (for example 120 fps at 144 Hz), the menu warns about uneven motion.
 Frame generation adds latency and can smear fast motion. This option is an output target, not a measured GPU preset.
+
+On the moving title screen, AMD FSR 3.1 interpolates the background when the renderer can separate the button prompt
+and version text. If the text is already in the only available picture, the runtime uses MKW Recomp frame generation
+for that screen. The log records the switch and reports `frame generation by FSR 3.1` when AMD resumes.

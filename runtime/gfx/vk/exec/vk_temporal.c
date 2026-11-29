@@ -1133,46 +1133,31 @@ void vk_tmp_scale_rect(const VkExec *ex, float *x, float *y, float *w, float *h)
 // out smeared in DLSS-G's made frames (nooverride m1301, 15/11/2026). The game draws its HUD over the upscaler's picture
 // in the screen target, and its last pass then scales and encodes that into the window's picture (sRGB, or PQ with
 // HDR10). So the upscaler's picture is also blitted into an image of our own (HL.snap) before the HUD, and the game's
-// last pass -- the first draw after it that samples the screen target into a target of the presented picture's size -- is
-// recorded a second time with HL.snap in the screen target's place, into an image of the window picture's format and
-// size (HL.out): the same scale and the same encode as the presented picture, without the HUD (NX2navi encodes its
-// HUD-less picture itself, gfx_present.c hudless_record; here the game's own pass does it). Only with frame generation.
+// last pass is recorded a second time from that clean picture. The visible crop sizes the upscaler; the HUD-less
+// copy instead covers the full guest window image so the two pictures can be cropped together at present.
+enum { HL_WINDOW_IMAGES = 4, HL_DIRECT = HL_WINDOW_IMAGES };   // nvnWindowBuilderSetTextures accepts up to four
 static struct {
-    Own snap;                    // the upscaler's picture in the screen target's format, before the HUD
-    VkImage out;                 // the last pass again, from snap: the window's picture without the HUD
-    VmaAllocation out_mem;
-    VkFormat out_fmt;            // its image format (the window picture's), rendered through a view of the target's
-    uint32_t out_w, out_h;
-    VkImage dst;                 // where the upscaler's picture went this frame (the screen target, or R.big)
-    uint64_t snap_frame, out_frame, redos;
+    Own snap;
+    VkImage dst;                 // where the upscaler wrote, also the source of the game's final colour pass
+    uint64_t snap_frame, scene_frame, redos, draws_before_redo;
+    VkTmpHudCapture capture[HL_WINDOW_IMAGES + 1];   // a clean copy per candidate this frame and the direct upscale
+    VmaAllocation mem[HL_WINDOW_IMAGES];             // lazily allocated; normally only the first slot is used
+    int mutable[HL_WINDOW_IMAGES];
+    VkImage window[HL_WINDOW_IMAGES];               // recently presented guest images, including ones without DISPLAY
+    unsigned next_window;
+    VkTmpPic last_present;
     VkExecTarget saved;
-    int told;
+    int active, seen_scene, told;
 } HL;
-static _Thread_local int hl_saw, hl_redo;
-// HL.out as the present thread may read it (vk_tmp_fg_hudless, vk_tmp_fg_ui_frame): the replay publishes each finished
-// picture under a sequence count (odd while it writes), as FS[] (PR 462 review: HL.out read without a lock)
-static struct { unsigned seq; VkImage img; VkFormat fmt; uint32_t w, h; uint64_t frame; } HLP;
-static void hlp_publish(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uint64_t frame) {   // the replay
-    __atomic_store_n(&HLP.seq, HLP.seq + 1, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    HLP.img = img, HLP.fmt = fmt, HLP.w = w, HLP.h = h, HLP.frame = frame;
-    __atomic_store_n(&HLP.seq, HLP.seq + 1, __ATOMIC_RELEASE);
-}
-static int hlp_read(VkImage *img, VkFormat *fmt, uint32_t *w, uint32_t *h, uint64_t *frame) {
-    for (int t = 0; t < 4; t++) {
-        unsigned q = __atomic_load_n(&HLP.seq, __ATOMIC_ACQUIRE);
-        if (q & 1) continue;
-        *img = HLP.img, *fmt = HLP.fmt, *w = HLP.w, *h = HLP.h, *frame = HLP.frame;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&HLP.seq, __ATOMIC_RELAXED) == q) return 1;
-    }
-    return 0;
-}
+static _Thread_local int hl_saw, hl_redo, hl_read_clean;
 
 void vk_tmp_sampled(VkImage *image, VkImageView *view) {
     VkImage was = *image;
     if (RT.on && *image == RT.src && R.big.view) *image = R.big.img, *view = R.big.view;
-    if (hl_redo && HL.dst && *image == HL.dst && HL.snap.view) *image = HL.snap.img, *view = HL.snap.view;
+    if (hl_redo && HL.dst && *image == HL.dst && HL.snap.view) {
+        *image = HL.snap.img, *view = HL.snap.view;
+        hl_read_clean = 1;
+    }
     if (*image != was) {
         uint64_t uf = vk_exec_recording_fence();
         if (uf > T.use_fence) T.use_fence = uf;
@@ -1192,11 +1177,11 @@ void vk_tmp_hl_seen(VkImage image) {   // VK_NULL_HANDLE: a draw starts
     else if (image == HL.dst && HL.snap_frame == T.frame) {
         hl_saw = 1;
         static int n;
-        if (cfg_get("MKW_HL_TRACE") && T.frame > 1900 && n < 10) n++, rt_log("temporal: hl sampled in f%llu", (unsigned long long)T.frame);
+        if (cfg_get("MKW_HL_TRACE") && n < 10) n++, rt_log("temporal: hl sampled in f%llu", (unsigned long long)T.frame);
     }
     else if (image == HL.dst) {
         static int n;
-        if (cfg_get("MKW_HL_TRACE") && T.frame > 1900 && n < 20) n++, rt_log("temporal: hl seen in f%llu, snap of f%llu", (unsigned long long)T.frame, (unsigned long long)HL.snap_frame);
+        if (cfg_get("MKW_HL_TRACE") && n < 20) n++, rt_log("temporal: hl seen in f%llu, snap of f%llu", (unsigned long long)T.frame, (unsigned long long)HL.snap_frame);
     }
 }
 
@@ -1212,28 +1197,39 @@ static int hl_wanted(void) {
 int vk_tmp_hl_redo_begin(VkExec *ex) {
     int saw = hl_saw;
     hl_saw = 0;
-    if (!saw || hl_redo || HL.snap_frame != T.frame || HL.out_frame == T.frame) return 0;
+    if (!saw || hl_redo || HL.snap_frame != T.frame) return 0;
+    // A normal draw consumed this frame's upscale. Even when more colour passes separate it from the window
+    // and the renderer cannot reproduce them without the HUD, this is still a scene frame for generation.
+    HL.scene_frame = T.frame;
     const VkExecTarget *t = &ex->color[0];
     {   // MKW_HL_TRACE=1: why a draw that sampled the upscaler's picture was not taken as the last pass
         static int on = -1, n;
         if (on < 0) on = cfg_get("MKW_HL_TRACE") ? atoi(cfg_get("MKW_HL_TRACE")) : 0;
-        if (on && n < 40 && T.frame > 1900)
+        if (on && n < 40)
             n++, rt_log("temporal: hl f%llu draw into %p %ux%u fmt %d ncolor %u depth %p layers %u samples %u is3d %d blocks %d "
                         "level %u (dst %p, src %p, snap %ux%u)", (unsigned long long)T.frame, (void *)t->image, t->width,
                         t->height, (int)t->format, ex->pass_ncolor, (void *)ex->depth.image, t->layers, t->samples, t->is3d,
                         t->blocks, t->level, (void *)HL.dst, (void *)RT.src, HL.snap.w, HL.snap.h);
     }
     if (!t->image || t->image == HL.dst || t->image == RT.src || ex->pass_ncolor != 1 || ex->depth.image ||
-        t->width != RT.tw || t->height != RT.th || t->layers != 1 || t->samples > 1 || t->is3d || t->blocks ||
+        t->base_layer || t->layers != 1 || t->samples > 1 || t->is3d || t->blocks ||
         t->level || !(t->aspect & VK_IMAGE_ASPECT_COLOR_BIT))
         return 0;
+    int display = t->tex && (t->tex->d.flags & NVN_TEXTURE_FLAGS_DISPLAY);
+    int slot = -1;
+    for (int i = 0; i < HL_WINDOW_IMAGES; i++) {
+        if (HL.window[i] == t->image) display = 1;
+        if (HL.capture[i].frame == T.frame && HL.capture[i].target == t->image) return 0;
+        if (slot < 0 && HL.capture[i].frame != T.frame) slot = i;
+    }
+    if (!display || slot < 0) return 0;
     VkFormat imf = t->img ? t->img->format : t->format;
+    VkTmpPic *out = &HL.capture[slot].clean;
     const VkCtx *c = vk_ctx();
-    if (!HL.out || HL.out_w != t->width || HL.out_h != t->height || HL.out_fmt != imf) {
-        if (HL.out) {   // the present thread may still read the last one (HLP): through vk_fg_retire
-            gone_retire(HL.out, HL.out_mem, VK_NULL_HANDLE, ex->fence, 1);
-            HL.out = VK_NULL_HANDLE;
-        }
+    if (!out->img || out->w != t->width || out->h != t->height || out->fmt != imf ||
+        (imf != t->format && !HL.mutable[slot])) {
+        if (out->img) gone_retire(out->img, HL.mem[slot], VK_NULL_HANDLE, ex->fence, 1);
+        *out = (VkTmpPic){0};
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = imf,
                                 .flags = imf != t->format ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0,
                                 .extent = {t->width, t->height, 1}, .mipLevels = 1, .arrayLayers = 1,
@@ -1241,12 +1237,13 @@ int vk_tmp_hl_redo_begin(VkExec *ex) {
                                 .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateImage(c->vma, &ci, &ai, &HL.out, &HL.out_mem, NULL) != VK_SUCCESS) {
-            HL.out = VK_NULL_HANDLE;
+        if (vmaCreateImage(c->vma, &ci, &ai, &out->img, &HL.mem[slot], NULL) != VK_SUCCESS) {
+            out->img = VK_NULL_HANDLE;
             if (!HL.told++) rt_log("temporal: no memory for the picture without the HUD: frame generation sees the HUD");
             return 0;
         }
-        HL.out_w = t->width, HL.out_h = t->height, HL.out_fmt = imf;
+        out->w = t->width, out->h = t->height, out->fmt = imf;
+        HL.mutable[slot] = imf != t->format;
         vk_exec_pass_end(ex);
         VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                    .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -1254,7 +1251,7 @@ int vk_tmp_hl_redo_begin(VkExec *ex) {
                                    .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
                                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
                                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                   .image = HL.out, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                   .image = out->img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                                .pImageMemoryBarriers = &b};
         vkCmdPipelineBarrier2(ex->cb, &di);
@@ -1264,9 +1261,11 @@ int vk_tmp_hl_redo_begin(VkExec *ex) {
     vk_exec_pass_end(ex);
     HL.saved = ex->color[0];
     VkExecTarget *w = &ex->color[0];
-    w->image = HL.out;
+    HL.active = slot;
+    w->image = out->img;
     w->img = NULL;   // view_of makes the view (of the target's format) for this command buffer
-    hl_redo = 1;
+    HL.draws_before_redo = vk_exec_frame.draws;
+    hl_read_clean = 0, hl_redo = 1;
     vk_exec_draw_forget();   // nothing bound is known: the second recording binds its textures (HL.snap) anew
     ex->dirty = VK_EXEC_DIRTY_ALL;
     return 1;
@@ -1279,36 +1278,56 @@ void vk_tmp_hl_redo_end(VkExec *ex) {
     hl_redo = 0;
     vk_exec_draw_forget();
     ex->dirty = VK_EXEC_DIRTY_ALL;
-    HL.out_frame = T.frame;
-    hlp_publish(HL.out, HL.out_fmt, HL.out_w, HL.out_h, T.frame);
+    if (!hl_read_clean || vk_exec_frame.draws == HL.draws_before_redo) return;
+    HL.capture[HL.active].frame = T.frame;
+    HL.capture[HL.active].target = HL.saved.image;
     if (HL.redos++ % 1800 == 0)
         rt_log("temporal: the last pass recorded again without the HUD (%llu frames)", (unsigned long long)HL.redos);
 }
 
-int vk_tmp_fg_hudless(uint64_t frame, VkTmpPic *out) {   // the present thread
-    VkImage img;
-    VkFormat fmt;
-    uint32_t w, h;
-    uint64_t f;
-    if (!frame || !hlp_read(&img, &fmt, &w, &h, &f) || f != frame || !img) return 0;
-    *out = (VkTmpPic){img, VK_NULL_HANDLE, fmt, w, h};
-    return 1;
+// A same-size intermediate can still hold linear R11G11B10 when the window holds 10-bit PQ. Only the actual
+// present can confirm the capture, even if several guest window textures were rendered in the same game frame.
+int vk_tmp_hl_select(uint64_t frame, const VkTmpPic *present, const VkTmpHudCapture *captures, size_t count,
+                     VkTmpPic *out) {
+    if (!frame || !present->img || !present->w || !present->h || present->fmt == VK_FORMAT_UNDEFINED) return 0;
+    for (size_t i = 0; i < count; i++) {
+        const VkTmpHudCapture *c = &captures[i];
+        if (c->frame == frame && c->target == present->img && c->clean.img && c->clean.fmt == present->fmt &&
+            c->clean.w == present->w && c->clean.h == present->h) {
+            *out = c->clean;
+            return 1;
+        }
+    }
+    return 0;
 }
 
-// A game frame with the upscaler on and no picture without the HUD: no pass of it sampled the upscaler's picture, so
-// it is a menu or another full-screen 2D layer (the pause menu, the course vote after a race, the title's menus).
-// Frame generation would interpolate the menu itself: its buttons change colour and its cursor jumps between two game
-// frames with no motion to follow, and the made frames tore them into blocks and smeared them (pause6, 16/11/2026: the
-// "Resume" button in red and white rectangles between two clean game frames; the player: "flash/flicker like crazy").
-// Only once a picture without the HUD has been made (HL.out): an upscaler that never ran (it failed every frame:
-// ui1, DLSS native at 3840x1820 HDR, bad00005) made none, and every frame would have counted as a menu.
-int vk_tmp_fg_ui_frame(uint64_t frame) {   // the present thread
-    VkImage img;
-    VkFormat fmt;
-    uint32_t w, h;
-    uint64_t f;
-    if (vk_tmp_engine() == VK_TMP_OFF || !hl_wanted() || !hlp_read(&img, &fmt, &w, &h, &f)) return 0;
-    return img && f != frame;
+VkTmpHudFrame vk_tmp_hl_present(uint64_t frame, const VkTexImage *img) {   // replay thread
+    VkTmpPic present = {img->image, VK_NULL_HANDLE, img->format, img->width, img->height};
+    int known = 0;
+    for (int i = 0; i < HL_WINDOW_IMAGES; i++) known |= HL.window[i] == img->image;
+    if (!known) HL.window[HL.next_window++ % HL_WINDOW_IMAGES] = img->image;
+    if (HL.last_present.fmt != present.fmt || HL.last_present.w != present.w || HL.last_present.h != present.h)
+        HL.seen_scene = 0;
+    HL.last_present = present;
+    VkTmpHudFrame hud = {.frame = frame};
+    if (T.engine != VK_TMP_OFF && hl_wanted()) {
+        int scene_sampled = HL.scene_frame == frame;
+        // A direct-to-window upscale needs no final encoding pass. Once a later draw sampled it, use only a
+        // replayed final pass: the guest may have processed its colour elsewhere before writing the window again.
+        size_t count = scene_sampled ? HL_WINDOW_IMAGES : HL_WINDOW_IMAGES + 1;
+        int clean = vk_tmp_hl_select(frame, &present, HL.capture, count, &hud.clean);
+        if (clean || scene_sampled) HL.seen_scene = 1;
+        // The menu's 2D passes did not consume a scene. An upscaler that never worked cannot establish this.
+        else hud.ui = HL.seen_scene;
+        static int traced;
+        if (HL.snap_frame == frame && traced < 16 && cfg_get("MKW_HL_TRACE")) {
+            traced++;
+            rt_log("temporal: HUD at present f%llu image %p %ux%u format %d, scene sampled %d, clean %s",
+                   (unsigned long long)frame, (void *)present.img, present.w, present.h, (int)present.fmt, scene_sampled,
+                   !clean ? "none" : hud.clean.img == HL.snap.img ? "direct" : "replayed");
+        }
+    }
+    return hud;
 }
 
 static int retarget_wanted(uint32_t sw, uint32_t sh) {
@@ -1740,12 +1759,14 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, unsigned v
                        VK_FILTER_LINEAR);
         // the same picture before the HUD for frame generation (HL, above): the same blit into an image of our own
         uint32_t sw = (uint32_t)bl.dstOffsets[1].x, sh = (uint32_t)bl.dstOffsets[1].y;
-        if (!view && hl_wanted() && own_image(&HL.snap, sw, sh, dst == R.big.img ? R.big.fmt : out->format)) {
+        if (!view && hl_wanted() && own_image_x(&HL.snap, sw, sh, dst == R.big.img ? R.big.fmt : out->format, 1)) {
             vkCmdBlitImage(cb, pic, VK_IMAGE_LAYOUT_GENERAL, HL.snap.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
                            VK_FILTER_LINEAR);
             HL.dst = dst, HL.snap_frame = T.frame;
+            // If this exact image is presented, the upscale itself already produced the clean window picture.
+            HL.capture[HL_DIRECT] = (VkTmpHudCapture){T.frame, dst, {HL.snap.img, VK_NULL_HANDLE, HL.snap.fmt, sw, sh}};
             static int told;
-            if (!told++ || (cfg_get("MKW_HL_TRACE") && told < 10 && T.frame > 1900))
+            if (!told++ || (cfg_get("MKW_HL_TRACE") && told < 10))
                 rt_log("temporal: the upscaler's picture kept before the HUD (%ux%u) f%llu dst %p", sw, sh,
                        (unsigned long long)T.frame, (void *)dst);
         }
@@ -1798,6 +1819,8 @@ static void release_images(void) {
     uint64_t f = T.use_fence;
     uint64_t bytes = 0;
     Own *own[] = {&R.outimg, &R.big, &R.prevc, &R.casimg, &HL.snap, &R.split_mv, &R.split_z};
+    bytes += 4ull * HL.snap.w * HL.snap.h;
+    own_retire(&HL.snap, f, 1);
     for (size_t i = 0; i < sizeof own / sizeof *own; i++) bytes += 4ull * own[i]->w * own[i]->h, own_retire(own[i], f, 0);
     for (int i = 0; i < FG_SLOTS; i++) {
         fs_begin(&FS[i]);
@@ -1806,9 +1829,15 @@ static void release_images(void) {
         bytes += 4ull * R.mvs[i].w * R.mvs[i].h + 4ull * R.zs[i].w * R.zs[i].h;
         own_retire(&R.mvs[i], f, 1), own_retire(&R.zs[i], f, 1);
     }
-    hlp_publish(VK_NULL_HANDLE, VK_FORMAT_UNDEFINED, 0, 0, 0);
-    if (HL.out) bytes += 4ull * HL.out_w * HL.out_h, gone_retire(HL.out, HL.out_mem, VK_NULL_HANDLE, f, 1);
-    HL.out = VK_NULL_HANDLE, HL.out_frame = HL.snap_frame = 0, HL.dst = VK_NULL_HANDLE;
+    for (int i = 0; i < HL_WINDOW_IMAGES; i++) {
+        const VkTmpPic *p = &HL.capture[i].clean;
+        if (p->img) {
+            bytes += 4ull * p->w * p->h;
+            gone_retire(p->img, HL.mem[i], VK_NULL_HANDLE, f, 1);
+        }
+    }
+    memset(HL.capture, 0, sizeof HL.capture);
+    HL.snap_frame = HL.scene_frame = 0, HL.dst = VK_NULL_HANDLE, HL.seen_scene = 0;
     for (int i = 0; i < FEATS; i++)
         if (FC[i].feat) {
             if (f) vk_completion_add(f, feat_release, FC[i].feat);
@@ -1841,7 +1870,7 @@ void vk_tmp_present(uint64_t frame) {
     T.pre = (Img){0};
     T.smaa_out = VK_NULL_HANDLE;
     RT.on = 0;
-    if (T.engine == VK_TMP_OFF && (R.outimg.img || R.big.img || R.mvs[0].img || HL.out || HL.snap.img))
+    if (T.engine == VK_TMP_OFF && (R.outimg.img || R.big.img || R.mvs[0].img || HL.capture[0].clean.img || HL.snap.img))
         release_images();
     if (frame % 1800 == 0 && RT.frames)
         rt_log("temporal: the screen target at %ux%u in %llu frames (%llu passes moved there)", R.big.w, R.big.h,
@@ -1874,7 +1903,10 @@ void vk_tmp_shutdown(void) {
     vk_tmp_ffx_shutdown();
     Own *o[] = {&R.mvs[0], &R.mvs[1], &R.mvs[2], &R.outimg, &R.zs[0], &R.zs[1], &R.zs[2], &R.big, &R.prevc, &R.casimg,
                 &HL.snap, &R.split_mv, &R.split_z};
-    if (HL.out) vmaDestroyImage(c->vma, HL.out, HL.out_mem), HL.out = VK_NULL_HANDLE;
+    for (int i = 0; i < HL_WINDOW_IMAGES; i++) {
+        VkTmpPic *p = &HL.capture[i].clean;
+        if (p->img) vmaDestroyImage(c->vma, p->img, HL.mem[i]), p->img = VK_NULL_HANDLE;
+    }
     for (size_t i = 0; i < sizeof o / sizeof *o; i++)
         if (o[i]->img) vkDestroyImageView(c->device, o[i]->view, NULL), vmaDestroyImage(c->vma, o[i]->img, o[i]->mem), *o[i] = (Own){0};
     if (R.cas) vkDestroyPipeline(c->device, R.cas, NULL), R.cas = VK_NULL_HANDLE;

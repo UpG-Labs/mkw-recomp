@@ -10,12 +10,36 @@
 // The nodes and their roles: RACE_EVENTS in version.c. The map, the course intro and the opening arm it (out of the
 // race), the first IsSequenceFlag after them is the countdown (in), and a finish, a GP's end or a menu ends it.
 #include "host.h"
+#include "nvn_api.h"
 #include "version.h"
 
 #define SLOT_ENTER 10
 
 static volatile int in_race, armed, free_armed, time_trial;
 static uint64_t orig[RT_RACE_EVENTS];   // each patched class's own start method
+
+// TitleWait is the attract screen before the player presses Start. TitleMenuMain is the menu after it.
+// Some sequence nodes omit leave on a natural transition; seqwatch.c also expires them after three
+// presents without update. Hooking only this class keeps unrelated guest calls off the hot path.
+#define TITLE_UNKNOWN UINT64_MAX
+#define TITLE_LEFT (UINT64_MAX - 1)
+static uint64_t title_last_update = TITLE_UNKNOWN, title_orig[3];
+
+int race_scene_title_wait_active(void) {
+    uint64_t last = __atomic_load_n(&title_last_update, __ATOMIC_RELAXED);
+    if (last == TITLE_UNKNOWN) return -1;
+    return last != TITLE_LEFT && __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) <= last + 3;
+}
+
+static void title_method(Cpu *c, unsigned method) {
+    uint64_t stamp = method == 2 ? TITLE_LEFT : __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    __atomic_store_n(&title_last_update, stamp, __ATOMIC_RELAXED);
+    rt_call(c, title_orig[method], 0);   // forward the guest's argument registers as they are
+}
+
+static void title_enter(Cpu *c) { title_method(c, 0); }
+static void title_update(Cpu *c) { title_method(c, 1); }
+static void title_leave(Cpu *c) { title_method(c, 2); }
 
 int race_scene_on(void) { return __atomic_load_n(&in_race, __ATOMIC_RELAXED); }
 
@@ -58,6 +82,15 @@ void race_scene_host(uint64_t patch_page) {
 
 // After seqwatch_init (it reads the slots this changes) and with main relocated
 void race_scene_init(uint64_t patch_page) {
+    uint64_t *methods = ldr_title_wait_methods();
+    if (methods) {
+        memcpy(title_orig, methods, sizeof title_orig);
+        methods[0] = hostfn_register("TitleWait enter", title_enter);
+        methods[1] = hostfn_register("TitleWait update", title_update);
+        methods[2] = hostfn_register("TitleWait leave", title_leave);
+        __atomic_store_n(&title_last_update, TITLE_LEFT, __ATOMIC_RELAXED);
+    } else rt_log("race: TitleWait sequence unavailable; title state unknown");
+    if (!rt_game()->npatch_sets) return;
     const RtVersion *v = rt_version();
     int n = 0;
     for (; n < RT_RACE_EVENTS && v->race_events[n].name_slot; n++) {
