@@ -380,8 +380,38 @@ static Res resolve(Mod *m, uint32_t si, int jump) {
     return r;
 }
 
+// As in tools/prepare/seqnodes.py, a RELATIVE relocation from a vtable points at the node's
+// name getter: adrp x0, page; add x0, x0, #off; ret. Identify TitleWait during the existing
+// relocation pass. This also works when an older installation has no seq_nodes TSV.
+static uint64_t *title_wait_slot;
+static void find_title_wait_slot(const Mod *m, uint64_t off, uint64_t pc) {
+    static const char name[] = "AIGlobalSeqTitleWait";
+    if (pc < m->seg_off[0] || pc >= m->pub.text_end || m->pub.text_end - pc < 12 || (pc & 3) ||
+        (off & 7) || off + 13 * 8 > (uint64_t)m->seg_off[2] + m->seg_size[2]) return;
+    const uint32_t *g = (const uint32_t *)(uintptr_t)(m->pub.base + pc);
+    if (g[2] != 0xd65f03c0 || (g[0] & 0x9f00001f) != 0x90000000 || (g[1] & 0xffc003ff) != 0x91000000) return;
+    int64_t pages = ((g[0] >> 5 & 0x7ffff) << 2) | (g[0] >> 29 & 3);
+    if (pages & 0x100000) pages -= 0x200000;
+    int64_t str = (int64_t)(pc & ~0xfffull) + pages * 4096 + (g[1] >> 10 & 0xfff);
+    if (str >= m->seg_off[1] && (uint64_t)str + sizeof name <= (uint64_t)m->seg_off[1] + m->seg_size[1] &&
+        !memcmp((void *)(uintptr_t)(m->pub.base + str), name, sizeof name))
+        title_wait_slot = (uint64_t *)(uintptr_t)(m->pub.base + off);
+}
+
+// seqwatch.c measured +10/+11/+12 as enter/update/leave for 1.0.0 and 1.8.0.
+uint64_t *ldr_title_wait_methods(void) {
+    if (!title_wait_slot) return NULL;
+    const Mod *m = &mods[0];
+    for (int j = 10; j <= 12; j++) {
+        uint64_t pc = title_wait_slot[j] - m->pub.base;
+        if (pc < m->seg_off[0] || pc >= m->pub.text_end || (pc & 3)) return NULL;
+    }
+    return title_wait_slot + 10;
+}
+
 static void relocate_table(Mod *m, const Elf64Rela *r, uint64_t n) {
     uint64_t base = m->pub.base;
+    int main_relocations = m == mods && r == m->rela;
     for (uint64_t i = 0; i < n; i++) {
         uint32_t type = (uint32_t)r[i].info, si = (uint32_t)(r[i].info >> 32);
         if (r[i].off < m->pub.data_off || r[i].off > m->pub.size - 8)
@@ -389,6 +419,7 @@ static void relocate_table(Mod *m, const Elf64Rela *r, uint64_t n) {
                      (unsigned long long)i, (unsigned long long)r[i].off);
         uint64_t v;
         if (type == R_RELATIVE) {
+            if (main_relocations) find_title_wait_slot(m, r[i].off, (uint64_t)r[i].addend);
             m->kinds[K_RELATIVE]++;
             v = base + (uint64_t)r[i].addend;
         } else {
@@ -425,7 +456,9 @@ static void relocate_relr(Mod *m) {
             if (off < m->pub.data_off || off > m->pub.size - 8)
                 rt_fatal("loader: %s RELR entry %llu writes +%#llx, outside the data segment", m->pub.name,
                          (unsigned long long)i, (unsigned long long)off);
-            ST64(base + off, base + LD64(base + off));
+            uint64_t addend = LD64(base + off);
+            if (m == mods) find_title_wait_slot(m, off, addend);
+            ST64(base + off, base + addend);
             m->kinds[K_RELATIVE]++;
             m->relr_count++;
         }

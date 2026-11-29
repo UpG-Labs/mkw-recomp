@@ -596,6 +596,7 @@ extern "C" int vk_tmp_ffx_upscale(int engine, VkCommandBuffer cb, const VkTmpRes
 // vk_framegen.c's present thread presents the frame like its own made ones. Each game frame: the prepare pass (depth,
 // motion vectors, camera) and the generation, both into the present thread's command buffer.
 namespace {
+enum class FgColorSource { Full, Hudless, FullWithSeparateHudless };
 struct {
     ffxContext ctx = nullptr;
     FfxApi *api = nullptr;   // the API that created ctx, and must destroy it
@@ -606,6 +607,7 @@ struct {
     uint32_t flat_log_w = 0, flat_log_h = 0;
     int flat_layout = 0;
     uint64_t id = 0, last_frame = 0, evals = 0;
+    FgColorSource last_source = FgColorSource::Full;
     int failed = 0;
 } FG;
 
@@ -674,8 +676,18 @@ FfxApiResource pic(const VkTmpPic *p, int write) {
 }
 }  // namespace
 
+extern "C" void vk_tmp_ffx_fg_invalidate(void) {
+    FG.last_frame = 0;  // Present-thread recording was bypassed or its submission did not run.
+}
+
 extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const VkTmpPic *bb, const VkTmpPic *hl,
-                             const VkTmpPic *out) {
+                             const VkTmpPic *out, int hudless_present) {
+    // A failed prepare or interpolation can already have changed SDK state. Only a completed pair
+    // establishes history, even if the caller retries the same game frame.
+    uint64_t previous = FG.last_frame;
+    FG.last_frame = 0;
+    FgColorSource source = hl ? FgColorSource::FullWithSeparateHudless :
+                           hudless_present ? FgColorSource::Hudless : FgColorSource::Full;
     const char *full_mv = cfg_get("MKW_FG_DISPLAY_MV");
     int display_mv = full_mv && strcmp(full_mv, "0") && cfg_get("MKW_FG_NVOF") && strcmp(cfg_get("MKW_FG_NVOF"), "0");
     const char *flat = cfg_get("MKW_FSR_FG_FLAT_DEPTH");
@@ -761,7 +773,9 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
                        version.versionName ? version.versionName : "unnamed", (unsigned long long)version.versionId);
         }
     }
-    int reset = in->reset || (FG.last_frame && in->frame != FG.last_frame + 1);
+    // The provider tracks its own consecutive IDs, so it cannot detect a skipped game frame or
+    // a change in what presentColor contains. Both its optical flow and its interpolation need a reset.
+    bool reset = in->reset || !FG.id || !previous || in->frame != previous + 1 || source != FG.last_source;
     FG.id++;
     ffxConfigureDescFrameGeneration cf = {};
     cf.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
@@ -792,7 +806,7 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
     pr.jitterOffset = {in->jx, in->jy};
     pr.motionVectorScale = {1.0f, 1.0f};
     pr.frameTimeDelta = in->frame_ms;
-    pr.reset = reset != 0;
+    pr.reset = reset;
     pr.cameraNear = in->near_;
     pr.cameraFar = in->far_;
     pr.cameraFovAngleVertical = in->fov_y;
@@ -826,7 +840,7 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
     g.presentColor = pic(bb, 0);
     g.outputs[0] = pic(out, 1);
     g.numGeneratedFrames = 1;
-    g.reset = reset != 0;
+    g.reset = reset;
     int hdr = bb->fmt != VK_FORMAT_R8G8B8A8_UNORM && bb->fmt != VK_FORMAT_R8G8B8A8_SRGB;
     uint16_t peak = 0, white = 0;
     if (hdr) gfx_hdr_output(&peak, &white);
@@ -842,6 +856,7 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
         return 0;
     }
     FG.last_frame = in->frame;
+    FG.last_source = source;
     if (++FG.evals == 1 || FG.evals % 3600 == 0)
         rt_log("ffx: FSR 3.1 frame generation: %llu game frames", (unsigned long long)FG.evals);
     return 1;

@@ -413,7 +413,7 @@ int probe_fsr_fg(void) {
             vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timing_pool, 0);
         }
         uint64_t record_start = raw_mode ? perf_begin() : 0;
-        CHECK(vk_tmp_ffx_fg(cb, &in, &color, NULL, &out));
+        CHECK(vk_tmp_ffx_fg(cb, &in, &color, NULL, &out, 0));
         double record_ms = raw_mode ? (perf_begin() - record_start) / 1e6 : 0;
         if (timing_pool) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timing_pool, 1);
         // Experimental provider pipelines must pass shader/descriptor validation before any of their work is submitted.

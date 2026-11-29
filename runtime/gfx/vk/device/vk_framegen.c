@@ -116,6 +116,7 @@ static struct {
     uint64_t last_at, interval, frames, made_total;
     int logged_mult, auto_m;   // auto_m: MKW_FRAMEGEN=auto's factor now (mult_now)
     int ui_paused, ui_logged;  // vk_fg_frame: a menu frame shown as it is (vk_tmp_fg_ui_frame), the lines logged
+    int title_native;          // most recent title fallback, for logging when AMD generation resumes
     uint64_t ui_frames;
     // the GPU time of each slot's command buffer (two timestamps), read when the slot comes round again: the made
     // frames are flipped on the CPU's schedule, so a generation longer than a step shows them late
@@ -577,11 +578,12 @@ static void hud_pass(VkCommandBuffer cb, const Img *fc, const Img *sc, const Img
 }
 
 static int provider_made(int got, int fallback_made);   // defined with the selector for its asset-free test
+static int fg_title_fallback(int engine, int title_wait, int hudless);
 
 static int fg_engine(void);
 
 static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int crop[4], int made, int fallback_made,
-                     VkImage out[VK_FG_MAX], int *ow, int *oh) {
+                     int title_wait, VkImage out[VK_FG_MAX], int *ow, int *oh) {
     VkCtx *c = vk_ctx();
     if (!F.tried) init(c);
     if (!F.ok) return 0;
@@ -628,11 +630,17 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
     // DLSS Frame Generation or FSR 3.1 frame generation (MKW_FG_ENGINE, vk_temporal.c) in the place of the optical flow,
     // from the same game frame's depth, motion vectors and camera; the flow below when they cannot
     int eng = fg_engine();
+    VkTmpPic hls;
+    int have_hudless = made && eng && vk_tmp_fg_hudless(vk_fg_game_frame, &hls) &&
+                       (int)hls.w == sw && (int)hls.h == sh && hls.fmt == vk_fg_src_format;
+    int title_native = made && fg_title_fallback(eng, title_wait, have_hudless);
+    if (title_native) eng = 0;   // skip the vendor's HDR copy and motion preparation on this handheld path
     // MKW_FG_TEST=copy (measuring): the made frames are copies of the game's, so the present cadence is frame
     // generation's with next to no GPU work
     static int copy_test = -1;
     if (copy_test < 0) copy_test = cfg_get("MKW_FG_TEST") && !strcmp(cfg_get("MKW_FG_TEST"), "copy");
     if (copy_test && made) {
+        vk_tmp_ffx_fg_invalidate();
         mem_barrier(cb);
         VkImageCopy ic = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
                           {(uint32_t)cw, (uint32_t)ch, 1}};
@@ -733,12 +741,11 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
         const Img *P = use_h ? &F.hpic : &F.pic[cur], *M = use_h ? F.hmade : F.made;
         VkTmpPic bb = {P->img, P->view, pf, (uint32_t)cw, (uint32_t)ch};
         // the same frame's picture without the HUD (vk_temporal.c), cropped the same way into an image of bb's format
-        VkTmpPic hls, hl;
+        VkTmpPic hl;
         const VkTmpPic *hlp = NULL;
         if (!use_h) ensure_hudless(c);   // (without them: no picture without the HUD, as when the frame has none)
         Img *H = use_h ? &F.hhl : &F.hl;
-        if (H->img && vk_tmp_fg_hudless(vk_fg_game_frame, &hls) && (int)hls.w == sw && (int)hls.h == sh &&
-            hls.fmt == vk_fg_src_format) {
+        if (H->img && have_hudless) {
             if (!use_h && F.hl_fresh) {
                 img_barrier(xc, F.hl.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_NONE, 0, ALL,
                             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
@@ -762,7 +769,8 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
         // engine (DLSSG.HUDLess, HUDLessColor), which takes the HUD apart itself
         int own = hlp && strcmp(cfg_value("MKW_FG_HUD"), "engine") != 0 && hud_init(c);
         const VkTmpPic *in_pic = own ? &hl : &bb, *in_hl = own ? NULL : hlp;
-        if (mv_ready && of_wanted && !fgin.reset && vk_of_init(c->of_queue, c->of_family)) {
+        title_native = fg_title_fallback(eng, title_wait, hlp != NULL);   // the clean image's crop may not fit in memory
+        if (!title_native && mv_ready && of_wanted && !fgin.reset && vk_of_init(c->of_queue, c->of_family)) {
             // The motion must describe the scene that FSR interpolates. Searching the full picture makes the static
             // timer/minimap overwrite the road's vectors underneath the separately composited translucent HUD.
             int clean = own && F.hl_okp && (!use_h || F.hp_okp);
@@ -779,7 +787,7 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
         int got = 0;
         if (eng == 1) {
             got = vk_tmp_dlssg(cb, vk_fg_game_frame, in_pic, in_hl, outs, made);
-        } else {
+        } else if (!title_native) {
             VkTmpFgInputs in;
             if (have_fgin || vk_tmp_fg_inputs(vk_fg_game_frame, &in)) {
                 if (have_fgin) in = fgin;
@@ -822,7 +830,7 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
                 // must not expose the smaller camera-vector image under that description.
                 if (!display_mv || full_mv_ready) {
                     F.sdk_inputs = in;
-                    got = vk_tmp_ffx_fg(cb, &in, in_pic, in_hl, &outs[0]);
+                    got = vk_tmp_ffx_fg(cb, &in, in_pic, in_hl, &outs[0], own);
                 }
                 // Readback-only twin at the FSR frame's midpoint. FSR uses M[0]; this spare image never enters out[].
                 if (got == 1 && compare_native && !use_h && flow_ready) {
@@ -833,10 +841,14 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
                 F.of_prev = current_in, F.of_prev_ok = 1;
             }
         }
-        made = provider_made(got, fallback_made);
+        if (!title_native) made = provider_made(got, fallback_made);
         if (got) {
             static int last_eng = -1;
-            if (last_eng != eng) last_eng = eng, rt_log("vk: frame generation by %s", eng == 1 ? "DLSS Frame Generation" : "FSR 3.1");
+            if (eng != 2) vk_tmp_ffx_fg_invalidate();
+            if (last_eng != eng || F.title_native)
+                rt_log("vk: frame generation by %s", eng == 1 ? "DLSS Frame Generation" : "FSR 3.1");
+            last_eng = eng;
+            F.title_native = 0;
             made = got;
             mem_barrier(cb);
             if (own) {   // the game frame's HUD over each made frame
@@ -861,13 +873,17 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
             return made + 1;
         }
         // A provider's failure keeps the existing native fallback. The provider cap must not also cap that path.
-        if (made) {
+        if (!title_native && made) {
             static int told;
             if (!told++)
                 rt_log("vk: %s made no frame; the native flow falls back to %dx",
                        eng == 1 ? "DLSS Frame Generation" : "FSR 3.1", made + 1);
         }
     }
+    if (title_native && !F.title_native)
+        rt_log("vk: title prompt uses MKW Recomp frame generation (no HUD-free title image)");
+    if (title_native) F.title_native = 1;
+    vk_tmp_ffx_fg_invalidate();   // the SDK did not generate this frame
     // the luma levels the flow searches: this frame's, and the last frame's when it went to an engine (none made then)
     for (int i = 0; i < 2 && (made || !eng); i++) {
         int k = i ? prev : cur;
@@ -903,7 +919,7 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
 
 int vk_fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int crop[4], int made, VkImage out[VK_FG_MAX],
                  int *ow, int *oh) {
-    return fg_record(cb, src, sw, sh, crop, made, made, out, ow, oh);
+    return fg_record(cb, src, sw, sh, crop, made, made, 0, out, ow, oh);
 }
 
 // The frames per game frame the setting asks for now: 0 off (also under the turbo, whose frames are dropped anyway,
@@ -929,6 +945,12 @@ static int fits(int m) {
     if (hz <= 0) return 1;
     double k = hz * game_ticks() / ((double)frame_logic_hz() * m);
     return k >= 0.97 && fabs(k - round(k)) < 0.03 * round(k);
+}
+
+// The title's fixed lettering over its moving scene trails in AMD's interpolated frames if burned into the input.
+// Use the port's optical flow for that pair. A verified clean image lets AMD handle the title as usual.
+static int fg_title_fallback(int engine, int title_wait, int hudless) {
+    return engine == 2 && title_wait == 1 && !hudless;
 }
 
 // A partial provider result remains the result: vendor and native frames have different temporal positions. Only a
@@ -1256,6 +1278,7 @@ static void dump_write(VkFence fence) {
 // Active generation's xcb chain protects the temporal input ring. Bypass frames have no xcb, so the first one must
 // leave a device-side wait before later graphics frames can wrap that ring. This adds no wait to steady generation.
 static void bypass_order(void) {
+    vk_tmp_ffx_fg_invalidate();
     if (!F.split || !F.fsem || F.fval <= F.bypass_waited) return;
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = F.fsem,
         .value = F.fval, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
@@ -1337,8 +1360,8 @@ static int fg_idle(void) {
     return 1;
 }
 
-int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, VkImage out[VK_FG_MAX], int *w, int *h,
-                uint64_t *step) {
+int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, int title_wait,
+                VkImage out[VK_FG_MAX], int *w, int *h, uint64_t *step) {
     // the upscaler's retired images: before this call's submission, F.n >= mark + SLOTS means every submission made
     // before the mark had its fence waited by an earlier call (each waits the one SLOTS before it)
     if (__atomic_load_n(&retired, __ATOMIC_RELAXED)) retire_drain(fg_idle(), 0);
@@ -1364,7 +1387,7 @@ int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, VkI
     // A menu over the upscaled scene (vk_temporal.c vk_tmp_fg_ui_frame): its picture shown for every refresh of the
     // game frame, as a movie's. The next frame with a picture without the HUD starts over (have_prev 0; DLSS-G resets
     // on the skipped frame numbers).
-    if (vk_tmp_fg_ui_frame(vk_fg_game_frame)) {
+    if (vk_tmp_fg_ui_frame(vk_fg_game_frame) && !fg_title_fallback(fg_engine(), title_wait, 0)) {
         bypass_order();
         if (!F.ui_paused && F.ui_logged < 20)
             F.ui_logged++, rt_log("vk: frame generation paused at game frame %llu (a menu: no picture without the HUD)",
@@ -1434,7 +1457,7 @@ int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, VkI
             setocc(cb, &pp);
         }
     }
-    int n = fg_record(cb, src, sw, sh, crop, m - 1, fallback_m - 1, out, w, h);
+    int n = fg_record(cb, src, sw, sh, crop, m - 1, fallback_m - 1, title_wait, out, w, h);
     F.rec_x = VK_NULL_HANDLE;
     if (xcb) vkEndCommandBuffer(xcb);
     if (F.qp) {
@@ -1491,6 +1514,7 @@ int vk_fg_frame(VkImage src, int sw, int sh, const int crop[4], uint64_t at, VkI
     }
     if (r != VK_SUCCESS) {
         rt_log("vk: frame generation: submit failed (%d)", (int)r);
+        vk_tmp_ffx_fg_invalidate();
         F.have_prev = 0;
         return 0;
     }

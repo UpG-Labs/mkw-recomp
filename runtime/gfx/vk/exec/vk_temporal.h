@@ -69,7 +69,11 @@ int vk_tmp_fg_inputs(uint64_t frame, VkTmpFgInputs *out);
 // vk_tmp_hl_redo_begin / _end around that second recording (vk_exec_ops.c), vk_tmp_hl_redo while it records (the
 // texture memo is passed by). vk_tmp_fg_hudless: that game frame's picture without the HUD, the size and format of the
 // presented one (GENERAL; view not made), 0 when there is none.
-typedef struct VkTmpPic VkTmpPic;
+typedef struct VkTmpPic { VkImage img; VkImageView view; VkFormat fmt; uint32_t w, h; } VkTmpPic;
+typedef struct { uint64_t frame; VkImage target; VkTmpPic clean; } VkTmpHudCapture;
+typedef struct { uint64_t frame; VkTmpPic clean; int ui; } VkTmpHudFrame;
+int vk_tmp_hl_select(uint64_t frame, const VkTmpPic *present, const VkTmpHudCapture *captures, size_t count, VkTmpPic *out);
+VkTmpHudFrame vk_tmp_hl_present(uint64_t frame, const VkTexImage *present);   // attach the verified capture to this present job
 void vk_tmp_hl_seen(VkImage image);
 int vk_tmp_hl_redo(void);
 int vk_tmp_hl_redo_begin(VkExec *ex);
@@ -79,11 +83,12 @@ int vk_tmp_fg_ui_frame(uint64_t frame);   // the upscaler on, and this game fram
 // DLSS Frame Generation (NGX) for vk_framegen.c: count frames between the last call's picture and bb into out[]; returns
 // how many it made, 0 when it cannot (the caller falls back to its own). vk_tmp_ngx_fg_max: the most this GPU makes.
 // hl: the picture without the HUD at bb's size and format (NULL: none).
-struct VkTmpPic { VkImage img; VkImageView view; VkFormat fmt; uint32_t w, h; };
 int vk_tmp_dlssg(VkCommandBuffer cb, uint64_t frame, const VkTmpPic *bb, const VkTmpPic *hl, const VkTmpPic *out, int count);
 int vk_tmp_ngx_fg_max(void);
 // FSR 3.1 frame generation (vk_tmp_ffx.cpp): one frame between the last call's picture and bb into out
-int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const VkTmpPic *bb, const VkTmpPic *hl, const VkTmpPic *out);
+int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const VkTmpPic *bb, const VkTmpPic *hl,
+                  const VkTmpPic *out, int hudless_present);  // bb has no HUD when the port composites it
+void vk_tmp_ffx_fg_invalidate(void);  // present thread: dropped recording, fallback or frame-generation bypass
 
 // FFX (vk_tmp_ffx.cpp)
 int vk_tmp_ffx_load(void);   // selected frame-generation provider and device support

@@ -258,6 +258,7 @@ typedef struct {
 void ldr_load(const char *exefs_dir);                      // load, relocate (overrides applied), seal; once
 int ldr_count(void);
 const RtLoaded *ldr_module(int i);                         // order: main, subsdk0, sdk
+uint64_t *ldr_title_wait_methods(void);                     // TitleWait vtable enter/update/leave slots, or NULL
 void seqwatch_init(void);                                  // MKW_SEQ_WATCH=1: log the game's sequence nodes (seqwatch.c)
 void impcensus_init(void);                                 // MKW_IMPORT_CENSUS=<file>: SDK functions main calls
 void impcensus_hit(uint64_t addr, uint64_t lr);            // from fnprof_hit, while impcensus_on
@@ -418,6 +419,7 @@ void race_scene_host(uint64_t patch_page);                 // race_scene.c: regi
 void race_scene_init(uint64_t patch_page);                 // point the race nodes' start slots at it (after seqwatch)
 int race_scene_on(void);                                   // the game is in a race (game.c: 20 and 15 fps only there)
 int race_scene_course(void);       // a race, or the standings over its course after the finish (patches.c map icons)
+int race_scene_title_wait_active(void);                    // 1 on the press-start screen, 0 elsewhere, -1 if unrecognised
 int race_scene_time_trial(void);                           // in time trial (game.c: MKW_LOGIC_HZ back to 60 there)
 // ---- boot (boot.c, main.c)
 typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu, *profile_base; } RtConfig;
