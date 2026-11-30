@@ -370,6 +370,22 @@ void mem_io_end(uint64_t a, uint64_t n) {
     plat_mutex_unlock(&frz_lock);
 }
 
+// Before the kernel reads guest memory (a file write, a socket send, setsockopt): a trapped page (a read trap, an
+// MKW_EARLY_READ watch, a base trap or a spilled page) is no-access, and the kernel does not fault into the handler
+// on it: Windows' WriteFile and send fail with ERROR_NOACCESS / WSAEFAULT and Linux's with EFAULT (fs_host.c then
+// stops the run: "host save write failure"). Each such page is touched here first, from user mode, so the fault does
+// what the game's own read would: a watch waits for its writer as MKW_EARLY_READ says and gives the page back, a
+// trap fills it. Outside frz_lock (the fault takes it); the map is read without it: a page trapped after this look is
+// one a submit made after the buffer was handed over, as when the game reads it itself.
+void mem_io_read(uint64_t a, uint64_t n) {
+    mem_commit_range(a, n);
+    if (!n || !trapped || a >= RT_ADDRESS_LIMIT) return;
+    uint64_t end = a + n < RT_ADDRESS_LIMIT ? a + n : RT_ADDRESS_LIMIT;
+    for (uint64_t p = a & ~(PAGE - 1); p < end; p += PAGE)
+        if (__atomic_load_n(&trapped[p / PAGE], __ATOMIC_RELAXED))
+            (void)*(volatile const uint8_t *)(uintptr_t)(p < a ? a : p);
+}
+
 int mem_share(uint64_t lo, uint64_t hi, const PlatShared *s, uint64_t off) {
     if (!watched(lo, hi - lo)) return 0;
     int ok = 0;
@@ -484,8 +500,9 @@ static int lazy_fault(uint64_t a, int write) {
     uint64_t end, p = a & ~(PAGE - 1);
     // A committed page: another thread that touched the same 2 MiB may have committed it after this access faulted,
     // and the back end may have frozen it again since (a commit's thaw holds nothing). A read retries on a readable
-    // page, since no hook follows this one for reads (win32_mem.c fault_veh): it went to the crash handler. A write
-    // goes on to thaw_fault, which retries a read-write page and thaws a frozen one; any other fault (a guard) goes on.
+    // page here, before the fault hook (win32_mem.c fault_veh sends reads on to it too, for MKW_EARLY_READ's watches)
+    // would take it for a watch. A write goes on to thaw_fault, which retries a read-write page and thaws a frozen one;
+    // any other fault (a guard or a watch) goes on.
     int st = plat_mem_state(p, p + PAGE, &end);
     if (st != PLAT_MEM_RESERVED) return !write && st >= PLAT_PROT_READ;
     plat_mutex_lock(&lock);

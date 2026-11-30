@@ -53,13 +53,20 @@ void *plat_mem_alloc_lazy(size_t n) {
     return p;
 }
 
+void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));   // cpu/dispatch.c
+
 // fault_veh: a fault in a lazy allocation commits its 64 KiB (the reservation is 64 KiB aligned, its end page aligned).
+// A commit that fails (out of commit: RAM plus page file) stops the run with the address and the table in the log;
+// returning would retry the same fault forever or, past the handler, crash with no word of why.
 static int lazy_table_fault(uintptr_t a) {
     for (int i = 0; i < LZ_MAX; i++) {
         uintptr_t hi = lz[i].hi, lo = lz[i].lo;
         if (!hi || a < lo || a >= hi) continue;
         uintptr_t c = lo + ((a - lo) & ~(LZ_CHUNK - 1)), e = c + LZ_CHUNK < hi ? c + LZ_CHUNK : hi;
-        return VirtualAlloc((void *)c, e - c, MEM_COMMIT, PAGE_READWRITE) != NULL;
+        if (VirtualAlloc((void *)c, e - c, MEM_COMMIT, PAGE_READWRITE)) return 1;
+        rt_fatal("platform: lazy table %d (%#llx+%#llx): commit of %#llx+%#llx for an access at %#llx failed (error %lu)",
+                 i, (unsigned long long)lo, (unsigned long long)(hi - lo), (unsigned long long)c,
+                 (unsigned long long)(e - c), (unsigned long long)a, GetLastError());
     }
     return 0;
 }

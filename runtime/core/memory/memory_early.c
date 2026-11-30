@@ -60,18 +60,23 @@ static struct { uint64_t addr, pc; } ring[EW_RING];   // the byte read: told aga
 static uint32_t nring;
 static struct { uint64_t pc, n; } rt_pc[8];   // frz_lock: where the runtime's own touches come from (a fault each)
 
-// MKW_EARLY_READ: 3 by default, where with MKW_SHADOW_CPU_WINS it stands for MKW_SUBMIT_CATCHUP (mc1: as few cacti and
-// cheaper). Windows has no read traps but has the watches since 27/11/2026 (memory.c mem_watch_init, win32_mem.c
-// fault_veh): with them the game's submits no longer wait for their replay and GPU work, and MKW_FENCE_EARLY can let the
-// game build its next frame while the GPU finishes the last one (the frame was the three in a row there, 18-19 ms in a
-// 24-kart Grand Prix on an RX 6600M). A value outside 0-3 warns and takes the default.
+// MKW_EARLY_READ: 3 by default on Linux, where with MKW_SHADOW_CPU_WINS it stands for MKW_SUBMIT_CATCHUP (mc1: as few
+// cacti and cheaper). Windows has no read traps but has the watches since 27/11/2026 (memory.c mem_watch_init,
+// win32_mem.c fault_veh), opt-in there (3) until a 24-kart Grand Prix A/B shows a gain: with them on, SUBMIT_CATCHUP
+// goes to 0 and the CPU's reads of GPU-written memory rest on the vectored handler catching PAGE_NOACCESS, and one
+// laptop (RX 6600M, 27/11/2026) measured them frame-time neutral. A value outside 0-3 warns and takes the default.
 static int early_cfg(void) {
+#ifdef _WIN32
+    const int def = 0;
+#else
+    const int def = 3;
+#endif
     const char *e = cfg_get("MKW_EARLY_READ");
-    int v = e && *e ? atoi(e) : 3;
+    int v = e && *e ? atoi(e) : def;
     if (v < 0 || v > 3) {
         static int warned;
-        if (!warned++) rt_log("mem: MKW_EARLY_READ=%s is not 0-3: 3", e);
-        v = 3;
+        if (!warned++) rt_log("mem: MKW_EARLY_READ=%s is not 0-3: %d", e, def);
+        v = def;
     }
     return v;
 }
