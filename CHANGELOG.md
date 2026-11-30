@@ -101,6 +101,23 @@ players, and graphics fixes on 1.8.0 courses (Koopa Troopa Beach, Faraway Oasis'
 `logs/mkw.log` of a race with this version, with your CPU and GPU, in #600.
 
 Thanks to @andreknieriem, @GrimacingSoftly, @bytronic-paradox, @pitah81, @v4l3r10 and @anarqz.
+## 0.1.20-amd-fsr-linux
+
+**AMD FSR 3.1 and 4.1.2 AI upscaling:** on Linux and Windows. Previously, FSR 3.1 was only supported on Windows
+and there was no support for FSR 4 on either platform. On Windows, select **AMD FSR 3.1** or **AMD FSR 4** under
+**Graphics > Resolution**. The launcher downloads AMD's signed SDK 2.4 Vulkan loader and upscaler next to `mkw.exe`.
+It checks the file digests in `tools/prepare/libs.tsv` and keeps libraries already installed. On Linux x86_64, select
+the same option in the AppImage. FSR 3.1 is built into the runtime. For FSR 4 the AppImage includes the native
+[fsr4up-vk provider](https://github.com/auz466/fsr4up-vk/tree/bef010431d775de1d07e1145d387798ecf84c47b) as
+`lib/amd_fidelityfx_upscaler_vk.so`. The provider can use FP8 on RDNA 4 and INT8 on compatible GPUs, including RDNA 2/3
+and Steam Deck, when the Vulkan driver exposes the features its network needs.
+
+**AMD FSR 3.1 frame generation:** natively on Linux. AMD FSR 3.1 can display 30 game frames at 60 fps on Windows and Linux.
+In **Graphics > Resolution**, choose an available **AI upscaling** engine. AMD FSR 3.1 frame generation works with FSR 3.1, FSR 4
+or DLSS upscaling. Restart after changing the upscaler so the game renders at the selected resolution. In **Graphics > Performance**,
+set **Frame generation** to **2x** and **Frame generation by** to **AMD FSR 3.1**. The Linux x86_64 AppImage includes
+`lib/amd_fidelityfx_framegeneration_vk.so`, built from AMD's FSR 3.1.6 frame-interpolation and optical-flow source. On Windows
+the settings download `amd_fidelityfx_framegeneration_vk.dll`. Restart once any requested Windows downloads finish.
 
 ### Changes
 
@@ -181,6 +198,12 @@ Ours:
   `mkw.ini` key.
 - `tools/analisis/bin/port_check.py` checks a port of the patches and `version.c`'s addresses to a new game version
   and lists the SDK functions its `main` imports that the runtime does not replace.
+Ours:
+
+- **Add FSR 3.1 and 4 upscaling,** on Linux and Windows.
+- **Preserve FSR pyramid outputs and explicit provider overrides.**
+- **AMD FSR 3.1 frame generation** natively on Linux.
+- **Keep title lettering out of AMD frame interpolation,** to reduce ghosting.
 
 ### Tested
 
@@ -293,6 +316,9 @@ From the packages Actions built for this tag, before publishing:
 - The whole setup from the Linux AppImage (game 1.0.0) ran every step (generate, compile, shaders, warm-up) and ended
   OK.
 - The whole setup from the Windows zip (6-thread Windows PC, game 1.0.0) in about 21 minutes.
+- The whole setup from the Linux AppImage (game 1.8.0) ran every step (generate, compile, shaders, warm-up) and ended
+  OK.
+- The whole setup from the Windows zip (Windows PC, game 1.8.0) ran every step and ended OK.
 
 ## 0.1.20
 
