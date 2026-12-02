@@ -308,6 +308,11 @@ static void mirror_mode(int discrete) {
     const char *g = cfg_get("MKW_MIRROR_GAP");
     mirror_gap = g && *g ? atoi(g) : 2;
     if (mirror_gap < 0) mirror_gap = 0;
+    presnap_period_mode = rt_knob("PRESNAP_PERIOD", "1");
+    if (presnap_period_mode != 1)
+        rt_log("mem: mirror pre-snap: the pools synced in the submission before%s (MKW_PRESNAP_PERIOD)",
+               presnap_period_mode == 2 ? " in the A blocks, each pool's own sync period in the B blocks" :
+               presnap_period_mode == 3 ? " in the B blocks, each pool's own sync period in the A blocks" : "");
     mirror_cpu_gen = rt_knob("MIRROR_CPU_GEN", "1");
     shadow_cpu_gen = rt_knob("SHADOW_CPU_GEN", "1");
     // Submissions a region stays unwritten before it is frozen. 60 rather than 300: in a fight 100 of the 257 MiB

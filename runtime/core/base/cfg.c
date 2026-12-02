@@ -370,6 +370,7 @@ static const CfgRow rows[] = {
     K("PIPE_TRACE"),
     K("PIPE_WORKERS"),
     K("POOL_SPILL"),
+    K("PRESNAP_PERIOD"),
     K("PRIV_LOG"),
     K("PROBE"),
     K("PROFILE"),

@@ -702,6 +702,57 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
     return 0;
 }
 
+// The mirror pre-snap by each pool's own sync period (vk_mem_mirror_begin, MKW_PRESNAP_PERIOD). A 4 MiB mirrored pool
+// used at every third submission only, empty submissions between, as in a race frame, where one submission of three
+// syncs the mirrors: from its third use on, the pre-snap at the submission's start has queried its regions, so its
+// sync makes no query of its own (MKW_PRESNAP_PERIOD=0: the uses sync as before, and no count is checked). Each use
+// copies its first half, with a byte the CPU changed in every seventh page, over its second half, which the fence
+// writes back: the halves are equal, or the earlier snapshot lost a write.
+extern int presnap_period_mode;   // vk_mem_mirror.c
+#define PSP_HALF 0x200000ull
+#define PSP_SUBS 12
+static int test_presnap_period(const GfxBackend *b, uint8_t *guest, int *uses) {
+    *uses = 0;
+    if (!vk_mirror_on) return 0;
+    pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0x1000000, .size = 2 * PSP_HALF,
+                   .game_mem = guest + 0x1000000};
+    CHECK(b->pool_init(&pool), "pool_init of a CPU-visible pool for the pre-snap period part");
+    uint8_t *m = pool.mem;
+    uint64_t a = (uint64_t)(uintptr_t)m;
+    CHECK(!(a & 0x1fffff), "the pre-snap period part's pool at %#llx is not 2 MiB aligned", (unsigned long long)a);
+    memset(m, 0, 2 * PSP_HALF);
+    CHECK(vk_mem_mirror_probe(a), "the pre-snap period part's pool got no VRAM mirror");
+    static _Alignas(8) uint8_t stream[256];
+    for (int k = 1; k <= PSP_SUBS; k++) {
+        int use = k % 3 == 0;
+        uint8_t *p = put(stream, OP_BEGIN, NULL, 0);
+        if (use) {
+            for (uint64_t pg = 0; pg < PSP_HALF >> 12; pg += 7)
+                m[pg << 12 | (uint64_t)(k * 61 & 0xfff)] = (uint8_t)(k * 13 + pg);
+            const p_copy_b2b c = {a, a + PSP_HALF, PSP_HALF};
+            p = put(p, OP_COPY_B2B, &c, sizeof c);
+        }
+        uint64_t pre0, sync0, pre1, sync1;
+        vk_mem_mirror_queries(&pre0, &sync0);
+        CHECK(xf_submit(b, stream, p), "fence_wait of pre-snap period submission %d timed out", k);
+        vk_mem_mirror_queries(&pre1, &sync1);
+        if (!use) continue;
+        (*uses)++;
+        if (memcmp(m + PSP_HALF, m, PSP_HALF)) {
+            uint64_t i = 0;
+            while (m[PSP_HALF + i] == m[i]) i++;
+            CHECK(0, "pre-snap period submission %d: copied byte %#llx is %02x, the CPU wrote %02x (a write the mirror "
+                  "missed)", k, (unsigned long long)i, m[PSP_HALF + i], m[i]);
+        }
+        if (k >= 9 && presnap_period_mode == 1)
+            CHECK(sync1 == sync0 && pre1 > pre0, "pre-snap period: the use at submission %d made %llu sync and %llu "
+                  "pre-snap queries (its pool, synced every third submission, should be pre-snapped at the start)", k,
+                  (unsigned long long)(sync1 - sync0), (unsigned long long)(pre1 - pre0));
+    }
+    b->pool_fini(&pool);
+    return 0;
+}
+
 // MKW_RTSTATS (diag/vk_rtstats.c), on for this part only, every frame: an RGBA16F target cleared to grey with a NaN
 // rectangle cleared in a pass breaks the nan rule and not the constant one; the same target cleared twice to grey
 // breaks the constant one. Each rule is counted from what the part adds.
@@ -825,7 +876,8 @@ int probe_vkexec(void) {
     plat_setenv("MKW_PERF_OVERLAY", "off");
     const GfxBackend *b = &gfx_vulkan_backend;
     uint64_t heap = 0;
-    CHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
+    // 16 MiB the parts share, then the pre-snap period part's pool
+    CHECK(mem_set_heap_size(20ull << 20, &heap) == 0 && heap, "SetHeapSize 20 MiB");
     uint8_t *guest = (uint8_t *)(uintptr_t)heap;
     uint64_t first = 0, last = 0;
     int w = 0, h = 0, inside = 0, xfer_bytes = 0;
@@ -846,6 +898,8 @@ int probe_vkexec(void) {
     int nvnx_bytes = 0, mirror_bytes = 0;
     if (!bad) bad = test_nvnx(b, guest, &nvnx_bytes);
     if (!bad) bad = test_mirror(b, guest, &mirror_bytes);
+    int psp_uses = 0;
+    if (!bad) bad = test_presnap_period(b, guest, &psp_uses);
     if (!bad) bad = test_rtstats(b, guest);
     b->finish();
     vk_pipeline_shutdown();   // the pipelines and the replay's stand-ins go before the device
@@ -888,5 +942,10 @@ int probe_vkexec(void) {
                "between submissions mirrored, CPU bytes beside a fill kept, %d bytes compared)\n", mirror_bytes);
     else
         printf("probe-vkexec: mirror part skipped (memory mode import)\n");
+    if (vk_mirror_on)
+        printf("probe-vkexec: pre-snap period part passed (%d uses at every third submission copied exact; %s)\n",
+               psp_uses,
+               presnap_period_mode == 1 ? "from the third on pre-snapped at the submission's start, no sync query"
+                                        : "MKW_PRESNAP_PERIOD not 1: the query counts not checked");
     return 0;
 }
