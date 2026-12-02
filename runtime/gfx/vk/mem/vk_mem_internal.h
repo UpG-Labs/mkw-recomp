@@ -124,6 +124,7 @@ extern uint32_t snap_at[SNAP_REGIONS];
 extern uint8_t snap_untracked[SNAP_REGIONS];
 extern uint64_t ww_bytes, ww_pages;
 extern int ww_peek, freeze_idle;
+extern int ww_vol_mode, ww_vol_run, ww_vol_reset;   // volatile regions (vk_mem_gen.c)
 extern uint32_t ww_ep;
 // The write-watch consumer making the next queries (gen_lock; vk_mem_gen.c ww_log splits the cost by it)
 enum { WW_CHANGED, WW_TEX, WW_MSYNC, WW_MPRE, WW_MCREATE, WW_STAMP, WW_FREEZE, WW_N };
