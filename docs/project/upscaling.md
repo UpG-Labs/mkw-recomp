@@ -44,6 +44,7 @@ On Linux x86_64, select the same option in the AppImage. FSR 3.1 is built into t
 includes the native [fsr4up-vk provider](https://github.com/auz466/fsr4up-vk/tree/bef010431d775de1d07e1145d387798ecf84c47b)
 as `lib/amd_fidelityfx_upscaler_vk.so`. The provider can use FP8 on RDNA 4 and INT8 on compatible GPUs, including
 RDNA 2/3 and Steam Deck, when the Vulkan driver exposes the features its network needs.
+Both FSR upscalers accept linear HDR input and keep a separate history for each split-screen view.
 Restart after selecting FSR 4. If the menu reports it unavailable, choose FSR 3.1.
 
 ## AMD FSR 3.1 frame generation
@@ -56,10 +57,11 @@ Restart after selecting FSR 4. If the menu reports it unavailable, choose FSR 3.
    Restart once any requested Windows downloads finish.
 3. Drive in a race with **Performance overlay** set to **FPS**. At a game frame rate of 30, `30/60 fps` means the
    game rendered 30 frames and the port presented 60 in one second. To confirm which engine made them, look in
-   `logs/mkw.log` in the game folder for `vk: frame generation by FSR 3.1`.
+   `logs/mkw.log` in the game folder for `vk: frame generation by AMD FSR`.
 
-When an AMD evaluation produces no frame, MKW Recomp's optical flow can fill the gap. The log then reports
-`FSR 3.1 made no frame; the native flow falls back to` followed by the fallback multiplier. The game presents its
+AMD frame generation requires full-frame depth and motion vectors. The per-view split-screen upscaler does not
+supply these inputs. When an AMD evaluation produces no frame, MKW Recomp's optical flow can fill the gap. The log then reports
+`AMD FSR made no frame; the native flow falls back to` followed by the fallback multiplier. The game presents its
 own frames during movies and some menus. **MKW Recomp** can also be selected directly and works with AI upscaling off.
 
 On Linux you can switch to AMD frame generation during a race once a temporal upscaler is running. Its Vulkan

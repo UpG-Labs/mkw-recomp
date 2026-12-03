@@ -191,7 +191,6 @@ int context_for(int engine, uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, 
         Ctx &x = U.c[i];
         if (x.ctx && x.view == vk_tmp_ffx_view && x.engine == engine && x.ow == ow && x.oh == oh && mw <= x.mw && mh <= x.mh && x.hdr == hdr) {
             *changed = vk_tmp_ffx_frame ? x.frame + 1 != vk_tmp_ffx_frame : i != U.cur;
-            x.frame = vk_tmp_ffx_frame;
             U.cur = i, x.used = U.tick, U.ctx = x.ctx;
             return 1;
         }
@@ -244,7 +243,7 @@ int context_for(int engine, uint32_t mw, uint32_t mh, uint32_t ow, uint32_t oh, 
         return 0;
     }
     x.engine = engine;
-    x.view = vk_tmp_ffx_view, x.frame = vk_tmp_ffx_frame;
+    x.view = vk_tmp_ffx_view, x.frame = 0;
     x.mw = mw, x.mh = mh, x.ow = ow, x.oh = oh, x.hdr = hdr, x.used = U.tick;
     U.ctx = x.ctx;
     FfxApiEffectMemoryUsage mem = {};
@@ -596,9 +595,11 @@ extern "C" int vk_tmp_ffx_upscale(int engine, VkCommandBuffer cb, const VkTmpRes
     d.flags = hdr ? 0 : FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
     ffxReturnCode_t r = A.dispatch(&U.c[U.cur].ctx, &d.header);
     if (r != FFX_API_RETURN_OK) {
+        U.c[U.cur].frame = 0;
         if (U.failed++ < 4) rt_log("ffx: upscale dispatch failed (%u)", r);
         return 0;
     }
+    U.c[U.cur].frame = vk_tmp_ffx_frame;
     return 1;
 }
 
