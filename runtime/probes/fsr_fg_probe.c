@@ -545,7 +545,13 @@ static int quadrant(int x, int y, int w, int h, int frame, int channel) {
     return channel == 0 ? right : channel == 1 ? bottom : right ^ bottom ^ (frame >= 2);
 }
 
-static int check_upscale(int frame, const _Float16 *pixels) {
+// Linear highlights above 1.0 distinguish HDR reconstruction from an SDR-clamped result.
+static float signal_value(int high, int hdr) {
+    if (hdr) return high ? 3.f : .125f;
+    return (high ? 245.f : 10.f) / 255.f;
+}
+
+static int check_upscale(int frame, int hdr, const _Float16 *pixels) {
     double error = 0;
     unsigned samples = 0;
     for (int y = 0; y < OUT_H; y++) for (int x = 0; x < OUT_W; x++) {
@@ -561,14 +567,14 @@ static int check_upscale(int frame, const _Float16 *pixels) {
                 return 0;
             }
             if (flat) {
-                float expected = quadrant(x, y, OUT_W, OUT_H, frame, k) ? 245.f / 255.f : 10.f / 255.f;
+                float expected = signal_value(quadrant(x, y, OUT_W, OUT_H, frame, k), hdr);
                 error += fabsf(sample - expected);
                 samples++;
             }
         }
     }
-    printf("probe-fsr-upscale: frame %d, mean absolute RGB error %.4f\n", frame, error / samples);
-    return error / samples <= .12;
+    printf("probe-fsr-upscale: %s frame %d, mean absolute RGB error %.4f\n", hdr ? "HDR" : "SDR", frame, error / samples);
+    return error / samples <= .12 * signal_value(1, hdr);
 }
 
 int probe_fsr_upscale(void) {
@@ -585,14 +591,16 @@ int probe_fsr_upscale(void) {
     VkCtx *c = vk_ctx();
     int recording = rec_suspend(), passed = 0;
     VkBuffer stage = VK_NULL_HANDLE;
-    VmaAllocation memory = NULL, allocations[4] = {0};
+    enum { SDR_COLOR, DEPTH, MOTION, OUTPUT, HDR_COLOR, IMAGE_COUNT };
+    VmaAllocation memory = NULL, allocations[IMAGE_COUNT] = {0};
     VkCommandPool pool = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    VkTmpRes images[4] = {
-        {.format=VK_FORMAT_R8G8B8A8_UNORM, .w=IN_W, .h=IN_H},
-        {.format=VK_FORMAT_R32_SFLOAT, .w=IN_W, .h=IN_H},
-        {.format=VK_FORMAT_R16G16_SFLOAT, .w=IN_W, .h=IN_H},
-        {.format=VK_FORMAT_R16G16B16A16_SFLOAT, .w=OUT_W, .h=OUT_H},
+    VkTmpRes images[IMAGE_COUNT] = {
+        [SDR_COLOR] = {.format=VK_FORMAT_R8G8B8A8_UNORM, .w=IN_W, .h=IN_H},
+        [DEPTH] = {.format=VK_FORMAT_R32_SFLOAT, .w=IN_W, .h=IN_H},
+        [MOTION] = {.format=VK_FORMAT_R16G16_SFLOAT, .w=IN_W, .h=IN_H},
+        [OUTPUT] = {.format=VK_FORMAT_R16G16B16A16_SFLOAT, .w=OUT_W, .h=OUT_H},
+        [HDR_COLOR] = {.format=VK_FORMAT_R16G16B16A16_SFLOAT, .w=IN_W, .h=IN_H},
     };
 #define UPSCALE_CHECK(x) do { if (!(x)) { printf("probe-fsr-upscale: failed: %s\n", #x); goto cleanup; } } while (0)
     UPSCALE_CHECK(!cfg_bool("MKW_VK_VALIDATION") || c->validation);
@@ -603,7 +611,7 @@ int probe_fsr_upscale(void) {
                cfg_value("MKW_TEMPORAL"), c->props.deviceName);
         goto cleanup;
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < IMAGE_COUNT; i++) {
         VkTmpRes *im = &images[i];
         VkImageCreateInfo ci = {.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType=VK_IMAGE_TYPE_2D,
             .format=im->format, .extent={im->w, im->h, 1}, .mipLevels=1, .arrayLayers=1,
@@ -613,7 +621,7 @@ int probe_fsr_upscale(void) {
         VmaAllocationCreateInfo ai = {.usage=VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         UPSCALE_CHECK(vmaCreateImage(c->vma, &ci, &ai, &im->image, &allocations[i], NULL) == VK_SUCCESS);
     }
-    enum { INPUT_BYTES = IN_W * IN_H * 4, OUTPUT_BYTES = OUT_W * OUT_H * 8 };
+    enum { INPUT_BYTES = IN_W * IN_H * 8, OUTPUT_BYTES = OUT_W * OUT_H * 8 };
     VkBufferCreateInfo bi = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=INPUT_BYTES + OUTPUT_BYTES,
         .usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage=VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
@@ -630,11 +638,16 @@ int probe_fsr_upscale(void) {
     UPSCALE_CHECK(vkAllocateCommandBuffers(c->device, &ca, &cb) == VK_SUCCESS);
     VkFenceCreateInfo fi = {.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     UPSCALE_CHECK(vkCreateFence(c->device, &fi, NULL, &fence) == VK_SUCCESS);
-    for (int frame = 0; frame < 4; frame++) {
+    for (int pass = 0; pass < 8; pass++) {
+        int hdr = pass >= 4, frame = pass % 4;
+        VkTmpRes *color = &images[hdr ? HDR_COLOR : SDR_COLOR];
         for (int y = 0; y < IN_H; y++) for (int x = 0; x < IN_W; x++) {
-            uint8_t *p = bytes + (y * IN_W + x) * 4;
-            for (int k = 0; k < 3; k++) p[k] = quadrant(x, y, IN_W, IN_H, frame, k) ? 245 : 10;
-            p[3] = 255;
+            int base = (y * IN_W + x) * 4;
+            for (int k = 0; k < 4; k++) {
+                float value = k == 3 ? 1.f : signal_value(quadrant(x, y, IN_W, IN_H, frame, k), hdr);
+                if (hdr) ((_Float16 *)bytes)[base + k] = (_Float16)value;
+                else bytes[base + k] = (uint8_t)lroundf(value * 255.f);
+            }
         }
         UPSCALE_CHECK(vmaFlushAllocation(c->vma, memory, 0, INPUT_BYTES) == VK_SUCCESS);
         UPSCALE_CHECK(vkResetFences(c->device, 1, &fence) == VK_SUCCESS);
@@ -643,7 +656,7 @@ int probe_fsr_upscale(void) {
             .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         UPSCALE_CHECK(vkBeginCommandBuffer(cb, &begin) == VK_SUCCESS);
         VkImageSubresourceRange full = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (!frame) for (int i = 0; i < 4; i++) {
+        if (!pass) for (int i = 0; i < IMAGE_COUNT; i++) {
             VkImageMemoryBarrier2 transition = {.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                 .dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .dstAccessMask=VK_ACCESS_2_MEMORY_WRITE_BIT,
                 .oldLayout=VK_IMAGE_LAYOUT_UNDEFINED, .newLayout=VK_IMAGE_LAYOUT_GENERAL,
@@ -654,19 +667,19 @@ int probe_fsr_upscale(void) {
             vkCmdPipelineBarrier2(cb, &dep);
         }
         VkBufferImageCopy copy = {.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent={IN_W, IN_H, 1}};
-        vkCmdCopyBufferToImage(cb, stage, images[0].image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        vkCmdCopyBufferToImage(cb, stage, color->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
         VkClearColorValue depth = {.float32={.75f}}, zero = {0}, unwritten = {.float32={NAN, NAN, NAN, 0}};
-        vkCmdClearColorImage(cb, images[1].image, VK_IMAGE_LAYOUT_GENERAL, &depth, 1, &full);
-        vkCmdClearColorImage(cb, images[2].image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &full);
-        vkCmdClearColorImage(cb, images[3].image, VK_IMAGE_LAYOUT_GENERAL, &unwritten, 1, &full);
+        vkCmdClearColorImage(cb, images[DEPTH].image, VK_IMAGE_LAYOUT_GENERAL, &depth, 1, &full);
+        vkCmdClearColorImage(cb, images[MOTION].image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &full);
+        vkCmdClearColorImage(cb, images[OUTPUT].image, VK_IMAGE_LAYOUT_GENERAL, &unwritten, 1, &full);
         barrier(cb);
         float jitter = frame % 2 ? .25f : -.25f;
-        UPSCALE_CHECK(vk_tmp_ffx_upscale(engine, cb, &images[0], &images[1], &images[2], &images[3],
-                                        jitter, -jitter, frame == 0 || frame == 2, 1000.f/60, 1, 100, 1.f, 0, 0));
+        UPSCALE_CHECK(vk_tmp_ffx_upscale(engine, cb, color, &images[DEPTH], &images[MOTION], &images[OUTPUT],
+                                        jitter, -jitter, frame == 0 || frame == 2, 1000.f/60, 1, 100, 1.f, hdr, 0));
         barrier(cb);
         copy.bufferOffset = INPUT_BYTES;
         copy.imageExtent = (VkExtent3D){OUT_W, OUT_H, 1};
-        vkCmdCopyImageToBuffer(cb, images[3].image, VK_IMAGE_LAYOUT_GENERAL, stage, 1, &copy);
+        vkCmdCopyImageToBuffer(cb, images[OUTPUT].image, VK_IMAGE_LAYOUT_GENERAL, stage, 1, &copy);
         VkMemoryBarrier2 read = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask=VK_PIPELINE_STAGE_2_COPY_BIT,
             .srcAccessMask=VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask=VK_PIPELINE_STAGE_2_HOST_BIT,
             .dstAccessMask=VK_ACCESS_2_HOST_READ_BIT};
@@ -675,7 +688,7 @@ int probe_fsr_upscale(void) {
         UPSCALE_CHECK(!vk_validation_errors_total());
         UPSCALE_CHECK(finish(c, cb, fence));
         UPSCALE_CHECK(vmaInvalidateAllocation(c->vma, memory, INPUT_BYTES, OUTPUT_BYTES) == VK_SUCCESS);
-        UPSCALE_CHECK(check_upscale(frame, (const _Float16 *)(bytes + INPUT_BYTES)));
+        UPSCALE_CHECK(check_upscale(frame, hdr, (const _Float16 *)(bytes + INPUT_BYTES)));
     }
     passed = 1;
 cleanup:
@@ -683,7 +696,7 @@ cleanup:
     if (pool) vkDestroyCommandPool(c->device, pool, NULL);
     if (fence) vkDestroyFence(c->device, fence, NULL);
     vk_tmp_ffx_shutdown();
-    for (int i = 0; i < 4; i++) if (images[i].image) vmaDestroyImage(c->vma, images[i].image, allocations[i]);
+    for (int i = 0; i < IMAGE_COUNT; i++) if (images[i].image) vmaDestroyImage(c->vma, images[i].image, allocations[i]);
     if (stage) vmaDestroyBuffer(c->vma, stage, memory);
     rec_resume(recording);
     vk_shutdown();
