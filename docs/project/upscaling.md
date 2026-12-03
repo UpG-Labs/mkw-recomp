@@ -71,7 +71,8 @@ operations, extended storage image formats with formatless writes, and 256-threa
 ### Optional FSR 4 frame generation on Linux
 
 Build the [fsr4fg-vk provider](https://github.com/auz466/fsr4fg-vk/tree/d61d9bb748bf7c9bcbe4cd8ddee15f11a9ba8ddc)
-with its `./make-so.sh` script. Select the same **AMD FSR 3.1** frame-generation menu entry and **2x**. Start the
+with its `./make-so.sh` script. Install SPIRV-Headers and SPIRV-Tools (including `spirv-val`) alongside the
+provider’s documented build dependencies. Select the same **AMD FSR 3.1** frame-generation menu entry and **2x**. Start the
 AppImage with an absolute path to the resulting library, for example:
 
 ```sh
