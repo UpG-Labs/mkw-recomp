@@ -1818,7 +1818,7 @@ int vk_tmp_fg_inputs(uint64_t frame, VkTmpFgInputs *out) {   // the present thre
 static void release_images(void) {
     uint64_t f = T.use_fence;
     uint64_t bytes = 0;
-    Own *own[] = {&R.outimg, &R.big, &R.prevc, &R.casimg, &HL.snap, &R.split_mv, &R.split_z};
+    Own *own[] = {&R.outimg, &R.big, &R.prevc, &R.casimg, &R.split_mv, &R.split_z};
     bytes += 4ull * HL.snap.w * HL.snap.h;
     own_retire(&HL.snap, f, 1);
     for (size_t i = 0; i < sizeof own / sizeof *own; i++) bytes += 4ull * own[i]->w * own[i]->h, own_retire(own[i], f, 0);

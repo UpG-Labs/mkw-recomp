@@ -846,7 +846,7 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
             static int last_eng = -1;
             if (eng != 2) vk_tmp_ffx_fg_invalidate();
             if (last_eng != eng || F.title_native)
-                rt_log("vk: frame generation by %s", eng == 1 ? "DLSS Frame Generation" : "FSR 3.1");
+                rt_log("vk: frame generation by %s", eng == 1 ? "DLSS Frame Generation" : "AMD FSR");
             last_eng = eng;
             F.title_native = 0;
             made = got;
@@ -877,7 +877,7 @@ static int fg_record(VkCommandBuffer cb, VkImage src, int sw, int sh, const int 
             static int told;
             if (!told++)
                 rt_log("vk: %s made no frame; the native flow falls back to %dx",
-                       eng == 1 ? "DLSS Frame Generation" : "FSR 3.1", made + 1);
+                       eng == 1 ? "DLSS Frame Generation" : "AMD FSR", made + 1);
         }
     }
     if (title_native && !F.title_native)

@@ -38,4 +38,4 @@ Frame generation adds latency and can smear fast motion. This option is an outpu
 
 On the moving title screen, AMD FSR 3.1 interpolates the background when the renderer can separate the button prompt
 and version text. If the text is already in the only available picture, the runtime uses MKW Recomp frame generation
-for that screen. The log records the switch and reports `frame generation by FSR 3.1` when AMD resumes.
+for that screen. The log records the switch and reports `frame generation by AMD FSR` when AMD resumes.
