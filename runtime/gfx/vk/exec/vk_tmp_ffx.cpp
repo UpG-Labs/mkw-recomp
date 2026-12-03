@@ -54,7 +54,7 @@ FfxApi A;   // Windows loader or Linux FSR 4 upscaler
 FfxApi B;   // Linux frame generation or the explicit MKW_FFX_FG_LIBRARY override
 #ifndef _WIN32
 std::atomic<int> fg_supported{-1};   // resolved under provider_lock; also read by the pacing and menu threads
-bool bundled_fg = false;
+bool bundled_fsr3_fg = false;
 
 bool fg_output_supported(VkPhysicalDevice physical, VkFormat format) {
     // Vulkan 1.3 exposes individual formats even on devices without the blanket
@@ -444,7 +444,6 @@ FfxApi *load_fg_provider() {
 #else
         // Both AppRun on a mounted AppImage and the extracted runtime's RUNPATH find lib/.
         path = "amd_fidelityfx_framegeneration_vk.so";
-        if (!B.tried) bundled_fg = true;
 #endif
     } else if (!absolute_library_path(path)) {
         if (!B.tried) rt_log("ffx[fg]: explicit library %s needs an absolute path", path);
@@ -481,15 +480,26 @@ FfxApi *fg_api() {
     if (api && c) {
         if (fg_supported < 0) {
             VkDeviceContext dc = {c->device, c->phys, vkGetDeviceProcAddr};
-            uint64_t count = 0;
+            // The packaged 3.1 provider and the optional 4.x drop-in each implement one version.
+            const char *version_name = nullptr;
+            uint64_t version_id = 0, count = 1;
             ffxQueryDescGetVersions q = {};
             q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
             q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
             q.device = &dc;
             q.outputCount = &count;
+            q.versionNames = &version_name;
+            q.versionIds = &version_id;
             bool supported = api->query(nullptr, &q.header) == FFX_API_RETURN_OK && count > 0;
             if (!supported) rt_log("ffx[fg]: %s offers no frame generation on %s", api->path, c->props.deviceName);
-            if (bundled_fg && !c->fsr_fg_features) {
+            bool ml_fg = supported && version_name && !strncmp(version_name, "4.", 2);
+            bundled_fsr3_fg = !ml_fg && !strcmp(api->path, "amd_fidelityfx_framegeneration_vk.so");
+            if (ml_fg && !c->fsr4_fg_features) {
+                rt_log("ffx[fg]: %s requires FP8 matrices and 64-bit image atomics; restart with AMD frame generation selected",
+                       version_name);
+                supported = false;
+            }
+            if (bundled_fsr3_fg && !c->fsr_fg_features) {
                 rt_log("ffx[fg]: device lacks the features required by the Linux FSR 3.1 frame-generation shaders");
                 supported = false;
             }
@@ -704,8 +714,8 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
 #ifndef _WIN32
         // The final interpolation pass also reads the generated frame as a storage image.
         // A driver may support the SDR format but not the format of the HDR output.
-        if (bundled_fg && out->fmt == FG.unsupported_format) return 0;
-        if (bundled_fg && !fg_output_supported(c->phys, out->fmt)) {
+        if (bundled_fsr3_fg && out->fmt == FG.unsupported_format) return 0;
+        if (bundled_fsr3_fg && !fg_output_supported(c->phys, out->fmt)) {
             FG.unsupported_format = out->fmt;
             rt_log("ffx[fg]: output format %d lacks formatless storage access; using the port's frame generation",
                    (int)out->fmt);
@@ -763,7 +773,7 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
         q.header.type = FFX_API_QUERY_DESC_TYPE_FRAMEGENERATION_GPU_MEMORY_USAGE, q.gpuMemoryUsageFrameGeneration = &mem;
         char vram[48];
         vram_of(*api, &FG.ctx, &q.header, mem, vram, sizeof vram);
-        rt_log("ffx[fg]: FSR 3.1 frame generation context %ux%u (render up to %ux%u)%s via %s", bb->w, bb->h, rw, rh,
+        rt_log("ffx[fg]: AMD frame generation context %ux%u (render up to %ux%u)%s via %s", bb->w, bb->h, rw, rh,
                vram, api->path);
         if (api->query) {
             ffxQueryGetProviderVersion version = {};
@@ -858,7 +868,7 @@ extern "C" int vk_tmp_ffx_fg(VkCommandBuffer cb, const VkTmpFgInputs *in, const 
     FG.last_frame = in->frame;
     FG.last_source = source;
     if (++FG.evals == 1 || FG.evals % 3600 == 0)
-        rt_log("ffx: FSR 3.1 frame generation: %llu game frames", (unsigned long long)FG.evals);
+        rt_log("ffx: AMD frame generation: %llu game frames", (unsigned long long)FG.evals);
     return 1;
 }
 

@@ -66,6 +66,21 @@ On Linux you can switch to AMD frame generation during a race once a temporal up
 shaders require linear compute derivatives (`VK_KHR_compute_shader_derivatives`), subgroup arithmetic and quad
 operations, extended storage image formats with formatless writes, and 256-thread compute workgroups.
 
+### Optional FSR 4 frame generation on Linux
+
+Build the [fsr4fg-vk provider](https://github.com/auz466/fsr4fg-vk/tree/d61d9bb748bf7c9bcbe4cd8ddee15f11a9ba8ddc)
+with its `./make-so.sh` script. Select the same **AMD FSR 3.1** frame-generation menu entry and **2x**. Start the
+AppImage with an absolute path to the resulting library, for example:
+
+```sh
+MKW_FFX_FG_LIBRARY="$PWD/dist/amd_fidelityfx_framegeneration_vk.so" /path/to/mkw.AppImage
+```
+
+An extracted installation can also replace `lib/amd_fidelityfx_framegeneration_vk.so` and restart with the AMD engine
+selected. The replacement works independently of the chosen temporal upscaler. Look for
+`ffx[fg]: selected provider 4.0.2 (fsr4fg-vk)` in the game log to confirm that its context was created.
+Unset the override or restore the original library to return to FSR 3.1 frame generation.
+
 ## With everything off
 
 The game uses its original rendering and 60 Hz tick. Linux enables the driver's linear compute derivatives at

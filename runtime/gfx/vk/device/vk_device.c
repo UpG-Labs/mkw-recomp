@@ -366,6 +366,7 @@ typedef struct {
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives;
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix;
     VkPhysicalDeviceShaderFloat8FeaturesEXT float8;
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image_atomic64;
     VkPhysicalDeviceComputeOccupancyPriorityFeaturesNV occ;
     VkPhysicalDevicePresentWaitFeaturesKHR pwait;
     VkPhysicalDeviceMemoryPriorityFeaturesEXT prio;
@@ -406,7 +407,18 @@ static int create_device(void) {
     // The 4.x provider selects a network from the physical device's capabilities. Enable those features on
     // the logical device as well. INT8 runs without cooperative matrices, and some networks use linear derivatives.
     g_vk.fsr4_at_start = vk_tmp_engine() == VK_TMP_FSR4;
-    if (g_vk.fsr4_at_start && has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) &&
+    int want_ml_features = g_vk.fsr4_at_start;
+#ifndef _WIN32
+    // The optional Linux ML generator uses the same FP8 matrices even with another upscaler.
+    const char *fg_override = cfg_get("MKW_FFX_FG_LIBRARY");
+    int want_ml_fg = (fg_override && *fg_override) || !strcmp(cfg_value("MKW_FG_ENGINE"), "fsr3");
+    want_ml_features |= want_ml_fg;
+    if (want_ml_fg && has_ext(ep, ne, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)) {
+        ext[n_ext++] = VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME;
+        CHAIN(image_atomic64, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT);
+    }
+#endif
+    if (want_ml_features && has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) &&
         has_ext(ep, ne, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME)) {
         ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
         CHAIN(cooperative_matrix, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR);
@@ -573,6 +585,9 @@ static int create_device(void) {
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
     // stays on: guest shaders index constant buffers freely and out-of-range reads must stay harmless).
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
+    // GET_VERSIONS checks the physical device. It cannot see which extensions we enabled.
+    g_vk.fsr4_fg_features = c->image_atomic64.shaderImageInt64Atomics && c->cooperative_matrix.cooperativeMatrix &&
+                            c->float8.shaderFloat8 && c->float8.shaderFloat8CooperativeMatrix;
     if (source_fg) {
         VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
         VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
