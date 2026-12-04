@@ -551,17 +551,27 @@ static float signal_value(int high, int hdr) {
     return (high ? 245.f : 10.f) / 255.f;
 }
 
-static int check_upscale(int frame, int hdr, const _Float16 *pixels) {
+// Read binary16 without the compiler runtime helpers needed on CPUs without F16C.
+static float read_half(uint16_t bits) {
+    int exponent = (bits >> 10) & 31;
+    unsigned mantissa = bits & 1023;
+    float value = exponent == 31 ? (mantissa ? NAN : INFINITY)
+                : exponent == 0 ? ldexpf((float)mantissa, -24)
+                                : ldexpf((float)(mantissa + 1024), exponent - 25);
+    return bits & 0x8000 ? -value : value;
+}
+
+static int check_upscale(int frame, int hdr, const uint16_t *pixels) {
     double error = 0;
     unsigned samples = 0;
     for (int y = 0; y < OUT_H; y++) for (int x = 0; x < OUT_W; x++) {
-        const _Float16 *p = pixels + (y * OUT_W + x) * 4;
+        const uint16_t *p = pixels + (y * OUT_W + x) * 4;
         // Reconstruction changes texels near colour boundaries. Compare only flat interiors, but catch
         // unwritten texels (cleared to NaN before every dispatch) and non-finite values across the entire image.
         int flat = x >= 8 && x < OUT_W - 8 && abs(x - OUT_W / 2) >= 8 &&
                    y >= 8 && y < OUT_H - 8 && abs(y - OUT_H / 2) >= 8;
         for (int k = 0; k < 3; k++) {
-            float sample = (float)p[k];
+            float sample = read_half(p[k]);
             if (!isfinite(sample)) {
                 printf("probe-fsr-upscale: frame %d, non-finite component %d at %d,%d\n", frame, k, x, y);
                 return 0;
@@ -645,7 +655,7 @@ int probe_fsr_upscale(void) {
             int base = (y * IN_W + x) * 4;
             for (int k = 0; k < 4; k++) {
                 float value = k == 3 ? 1.f : signal_value(quadrant(x, y, IN_W, IN_H, frame, k), hdr);
-                if (hdr) ((_Float16 *)bytes)[base + k] = (_Float16)value;
+                if (hdr) ((uint16_t *)bytes)[base + k] = half(value);
                 else bytes[base + k] = (uint8_t)lroundf(value * 255.f);
             }
         }
@@ -688,7 +698,7 @@ int probe_fsr_upscale(void) {
         UPSCALE_CHECK(!vk_validation_errors_total());
         UPSCALE_CHECK(finish(c, cb, fence));
         UPSCALE_CHECK(vmaInvalidateAllocation(c->vma, memory, INPUT_BYTES, OUTPUT_BYTES) == VK_SUCCESS);
-        UPSCALE_CHECK(check_upscale(frame, hdr, (const _Float16 *)(bytes + INPUT_BYTES)));
+        UPSCALE_CHECK(check_upscale(frame, hdr, (const uint16_t *)(bytes + INPUT_BYTES)));
     }
     passed = 1;
 cleanup:
