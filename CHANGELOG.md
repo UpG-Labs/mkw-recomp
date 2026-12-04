@@ -6,6 +6,22 @@ its issue, #N), `### Tested` (what was run from the packages before publishing) 
 From 0.1.19, `### Changes` has `#### For players` (what a player sees) and `#### For developers` (small optimisations,
 measurements and diagnostics, and what is off by default with the reason); the summary only says what matters most.
 
+Prerelease tags such as `vX.Y.Z-fsr.1` use **Unreleased** when they have no version section. Keep the fork's
+changes here when bringing in new upstream releases.
+
+## Unreleased
+
+This fork carries romracer’s FSR upscaling and frame-generation improvements.
+
+### Changes
+
+- On Linux, the built-in FSR 3.1 upscaler accepts HDR input and keeps separate histories for split-screen views.
+- The x86-64 AppImage includes the native FSR 4 upscaling provider and AMD FSR 3.1 frame generation.
+- Linux users can set `MKW_FFX_FG_LIBRARY` to the absolute path of their fsr4fg-vk shared library to use FSR 4
+  frame generation with the selected temporal upscaler.
+- On Windows, the settings can fetch the signed AMD upscaling and frame-generation providers.
+- The port preserves FSR pyramid outputs and keeps title lettering out of AMD frame interpolation.
+
 ## 0.1.23
 
 **Small GPUs keep what a race draws in VRAM**: render targets and the game's buffers no longer spill over PCIe on 4 GB
@@ -86,22 +102,6 @@ Ours:
 ### Tested
 
 - (from the packages, after `prep_check.py --draft` on Linux and Windows)
-## Unreleased changes in the UpG-Labs fork
-Prerelease tags such as `v0.1.22-fsr.1` use **Unreleased** when they have no version section. Keep the fork's
-changes here when bringing in new upstream releases.
-
-## Unreleased
-
-This fork carries romracer’s FSR upscaling and frame-generation improvements.
-
-### Changes
-
-- On Linux, the built-in FSR 3.1 upscaler accepts HDR input and keeps separate histories for split-screen views.
-- The x86-64 AppImage includes the native FSR 4 upscaling provider and AMD FSR 3.1 frame generation.
-- Linux users can set `MKW_FFX_FG_LIBRARY` to the absolute path of their fsr4fg-vk shared library to use FSR 4
-  frame generation with the selected temporal upscaler.
-- On Windows, the settings can fetch the signed AMD upscaling and frame-generation providers.
-- The port preserves FSR pyramid outputs and keeps title lettering out of AMD frame interpolation.
 
 ## 0.1.22
 
